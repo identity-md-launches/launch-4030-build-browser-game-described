@@ -1,5 +1,5 @@
-// One pool of glowing points for everything small that moves: embers, sparks,
-// wisp trails, pulse bursts and drifting motes. One draw call.
+// One pool of glowing points for everything small that moves: bubbles, sparks,
+// silt, plankton and bursts. One draw call.
 import * as THREE from 'three';
 
 const VERTEX = `
@@ -9,9 +9,9 @@ uniform float uScale;
 varying vec4 vColor;
 void main() {
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
-  float haze = exp(-0.00055 * mv.z * mv.z);
+  float haze = exp(-0.00016 * mv.z * mv.z);
   vColor = vec4(aColor.rgb, aColor.a * haze);
-  gl_PointSize = min(aSize * uScale / max(0.1, -mv.z), uScale * 0.032);
+  gl_PointSize = min(aSize * uScale / max(0.1, -mv.z), uScale * 0.06);
   gl_Position = projectionMatrix * mv;
 }`;
 
@@ -47,7 +47,7 @@ export class Particles {
   private colors: Float32Array;
   private sizes: Float32Array;
   private geometry = new THREE.BufferGeometry();
-  private material: THREE.ShaderMaterial;
+  private uniforms = { uScale: { value: 600 } };
   private static STRIDE = 14;
 
   constructor(capacity: number) {
@@ -59,15 +59,15 @@ export class Particles {
     this.geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3).setUsage(THREE.DynamicDrawUsage));
     this.geometry.setAttribute('aColor', new THREE.BufferAttribute(this.colors, 4).setUsage(THREE.DynamicDrawUsage));
     this.geometry.setAttribute('aSize', new THREE.BufferAttribute(this.sizes, 1).setUsage(THREE.DynamicDrawUsage));
-    this.material = new THREE.ShaderMaterial({
+    const material = new THREE.ShaderMaterial({
       vertexShader: VERTEX,
       fragmentShader: FRAGMENT,
-      uniforms: { uScale: { value: 600 } },
+      uniforms: this.uniforms,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       transparent: true,
     });
-    this.points = new THREE.Points(this.geometry, this.material);
+    this.points = new THREE.Points(this.geometry, material);
     this.points.frustumCulled = false;
     this.points.renderOrder = 5;
     this.geometry.setDrawRange(0, 0);
@@ -87,7 +87,7 @@ export class Particles {
     this.count += 1;
   }
 
-  /** A round burst, for pulses, deaths and ignitions. */
+  /** A round burst, for flashes, bites and full pens. */
   burst(x: number, y: number, z: number, amount: number, speed: number, life: number, size: number, r: number, g: number, b: number, lift = 0): void {
     for (let i = 0; i < amount; i += 1) {
       const a = Math.random() * Math.PI * 2;
@@ -143,6 +143,6 @@ export class Particles {
     (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.attributes.aColor as THREE.BufferAttribute).needsUpdate = true;
     (this.geometry.attributes.aSize as THREE.BufferAttribute).needsUpdate = true;
-    this.material.uniforms.uScale.value = viewHeight / (2 * Math.tan((fovDegrees * Math.PI) / 360));
+    this.uniforms.uScale.value = viewHeight / (2 * Math.tan((fovDegrees * Math.PI) / 360));
   }
 }

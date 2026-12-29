@@ -1,256 +1,243 @@
-// What is drawn over the view on the kit's HUD canvas: a compass strip, a
-// marker for each place the player has to go, the ring that fills while a
-// brazier is being lit, and the dark and red edges of the screen.
-//
-// The compass and the markers are laid out three ways: for a wide view, for an
-// upright phone and for a phone on its side. On a phone they keep to the room
-// the kit's own heads-up display leaves (see hudroom.ts).
+// What is drawn over the view on the kit's HUD canvas: a round chart of the
+// basin that turns with the camera, a count over each pen, a warning on the
+// seahorse the moray wants, two pointers around the diver, and the edges of
+// the screen. Everything is placed from the kit's layout, so it keeps clear of
+// the kit's own pieces on a wide view and on a phone, upright or on its side.
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
-import { hudRoom } from './hudroom';
-
-export interface Marker { x: number; y: number; z: number; color: string; urgent?: boolean }
+import type { Run } from './run';
+import { KELP, PENS, PEN_SIZE, REACH } from './map';
 
 export interface OverlayState {
   camera: THREE.PerspectiveCamera;
-  markers: Marker[];
-  playerX: number;
-  playerZ: number;
-  health: number;
-  /** 1 right after a hit, falling to 0. */
+  /** The way the camera faces, as atan2(x, z). */
+  yaw: number;
+  run: Run;
+  diverY: number;
+  /** 1 right after a bite, falling to 0. */
   hurt: number;
-  /** Where the lighting ring goes and how full it is, or null. */
-  channel: { x: number; y: number; z: number; progress: number } | null;
+  turn: number;
   reducedMotion: boolean;
   time: number;
 }
 
-const view = new THREE.Vector3();
-const forward = new THREE.Vector3();
-const FONT = '600 12px system-ui, -apple-system, Segoe UI, sans-serif';
-const placed: number[] = [];
+const FACE = 'system-ui, -apple-system, Segoe UI, sans-serif';
+const INK = 'rgba(234, 250, 244, 0.96)';
+const PANEL = 'rgba(3, 22, 29, 0.72)';
+const ALARM = '#ff6b5e';
+const css = PENS.map((p) => `#${p.color.toString(16).padStart(6, '0')}`);
+const spot = new THREE.Vector3();
+
+interface Chart { x: number; y: number; r: number }
 
 export function clearOverlay(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
   if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
 }
 
-export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state: OverlayState): void {
+/** The chart's place: the top right corner of what the kit leaves free. */
+function chartAt(layout: HudLayout): Chart {
+  const free = layout.free;
+  const wide = free.right - free.left;
+  const tall = free.bottom - free.top;
+  const most = layout.shape === 'wide' ? 76 : 48;
+  const r = Math.max(24, Math.min(most, wide * 0.2, tall * 0.34));
+  const margin = layout.shape === 'wide' ? 20 : 10;
+  return { x: free.right - margin - r, y: free.top + margin + r, r };
+}
+
+function edge(ctx: CanvasRenderingContext2D, w: number, h: number, from: number, rgb: string, alpha: number): void {
+  if (alpha < 0.01) return;
+  const g = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * from, w / 2, h / 2, Math.hypot(w, h) * 0.56);
+  g.addColorStop(0, `rgba(${rgb}, 0)`);
+  g.addColorStop(1, `rgba(${rgb}, ${alpha.toFixed(3)})`);
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, w, h);
+}
+
+function drawChart(ctx: CanvasRenderingContext2D, chart: Chart, s: OverlayState): void {
+  const { x, y, r } = chart;
+  const scale = (r - 5) / REACH;
+  const c = Math.cos(s.yaw);
+  const n = Math.sin(s.yaw);
+  // The way the camera faces is up.
+  const px = (wx: number, wz: number): number => x + (-wx * c + wz * n) * scale;
+  const py = (wx: number, wz: number): number => y - (wx * n + wz * c) * scale;
+  ctx.fillStyle = PANEL;
+  ctx.beginPath();
+  ctx.arc(x, y, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(234, 250, 244, 0.3)';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(122, 170, 84, 0.34)';
+  for (const k of KELP) {
+    ctx.beginPath();
+    ctx.arc(px(k.x, k.z), py(k.x, k.z), k.r * scale, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const run = s.run;
+  PENS.forEach((pen, i) => {
+    const cx = px(pen.x, pen.z);
+    const cy = py(pen.x, pen.z);
+    const size = Math.max(5, r * 0.13);
+    ctx.lineWidth = Math.max(2, r * 0.045);
+    ctx.strokeStyle = 'rgba(234, 250, 244, 0.28)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, size, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = css[i];
+    ctx.beginPath();
+    ctx.arc(cx, cy, size, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2 * run.flock.inPen[i]) / PEN_SIZE);
+    ctx.stroke();
+    ctx.fillStyle = css[i];
+    ctx.beginPath();
+    ctx.arc(cx, cy, size * (run.flock.inPen[i] >= PEN_SIZE ? 0.75 : 0.32), 0, Math.PI * 2);
+    ctx.fill();
+  });
+  for (const h of run.flock.horses) {
+    if (h.state !== 'free' && h.state !== 'held') continue;
+    ctx.fillStyle = h.state === 'held' ? ALARM : '#ffe9b0';
+    ctx.beginPath();
+    ctx.arc(px(h.x, h.z), py(h.x, h.z), Math.max(1.6, r * 0.032), 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tri = (wx: number, wz: number, heading: number, size: number, color: string): void => {
+    ctx.save();
+    ctx.translate(px(wx, wz), py(wx, wz));
+    ctx.rotate(s.yaw - heading);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, -size);
+    ctx.lineTo(size * 0.72, size * 0.8);
+    ctx.lineTo(0, size * 0.4);
+    ctx.lineTo(-size * 0.72, size * 0.8);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  };
+  if (run.eel.out) {
+    const k = r * 0.075 * (s.reducedMotion ? 1 : 1 + Math.sin(s.time * 8) * 0.15);
+    const ex = px(run.eel.x, run.eel.z);
+    const ey = py(run.eel.x, run.eel.z);
+    // The moray is a cross as well as red, so it does not rest on colour alone.
+    ctx.strokeStyle = ALARM;
+    ctx.lineWidth = Math.max(2, r * 0.05);
+    ctx.beginPath();
+    ctx.moveTo(ex - k, ey - k); ctx.lineTo(ex + k, ey + k);
+    ctx.moveTo(ex + k, ey - k); ctx.lineTo(ex - k, ey + k);
+    ctx.stroke();
+  }
+  tri(run.x, run.z, run.heading, Math.max(5, r * 0.11), INK);
+}
+
+export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: OverlayState): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const w = canvas.width;
   const h = canvas.height;
   ctx.clearRect(0, 0, w, h);
+  const run = s.run;
 
-  // Dark corners always; red edges when the casing is failing or was just hit.
-  const corner = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.35, w / 2, h / 2, Math.hypot(w, h) * 0.56);
-  corner.addColorStop(0, 'rgba(0, 0, 0, 0)');
-  corner.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
-  ctx.fillStyle = corner;
-  ctx.fillRect(0, 0, w, h);
-  const low = Math.max(0, 0.55 - state.health) / 0.55;
-  const throb = state.reducedMotion ? 0.8 : 0.7 + 0.3 * Math.sin(state.time * 5);
-  const red = Math.min(0.75, low * 0.4 * throb + (state.reducedMotion ? 0 : state.hurt * 0.5));
-  if (red > 0.01) {
-    const edge = ctx.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.3, w / 2, h / 2, Math.hypot(w, h) * 0.55);
-    edge.addColorStop(0, 'rgba(190, 30, 20, 0)');
-    edge.addColorStop(1, `rgba(190, 30, 20, ${red.toFixed(3)})`);
-    ctx.fillStyle = edge;
-    ctx.fillRect(0, 0, w, h);
-  }
+  edge(ctx, w, h, 0.4, '1, 12, 18', 0.55);
+  const throb = s.reducedMotion ? 0.8 : 0.75 + 0.25 * Math.sin(s.time * 5);
+  edge(ctx, w, h, 0.35, '120, 40, 110', s.turn * 0.42 * throb);
+  edge(ctx, w, h, 0.3, '200, 40, 30', Math.min(0.7, Math.max(0, 0.5 - run.health) * 0.8 * throb + (s.reducedMotion ? 0 : s.hurt * 0.5)));
 
-  const camera = state.camera;
-  camera.getWorldDirection(forward);
-  const heading = Math.atan2(forward.x, -forward.z);
+  const chart = chartAt(layout);
+  const free = layout.free;
+  const project = (x: number, y: number, z: number): boolean => {
+    spot.set(x, y, z).project(s.camera);
+    if (spot.z > 1 || spot.z < -1) return false;
+    spot.x = (spot.x * 0.5 + 0.5) * w;
+    spot.y = (0.5 - spot.y * 0.5) * h;
+    return true;
+  };
+  /** Whether a box that size, centred there, stands clear in the free room and off the chart. */
+  const clear = (x: number, y: number, halfWide: number, halfTall: number): boolean =>
+    x - halfWide > free.left + 6 && x + halfWide < free.right - 6 && y - halfTall > free.top + 6 && y + halfTall < free.bottom - 6
+    && !(x + halfWide > chart.x - chart.r - 6 && y - halfTall < chart.y + chart.r + 6);
 
-  // Compass strip. Top centre on a wide view. On an upright phone it goes under the objective and the
-  // pause button; on a phone on its side, into the gap between them, or under the objective if that is too small.
-  const room = hudRoom(layout);
-  const phone = room.shape !== 'wide';
-  let stripWidth = Math.min(360, w * 0.5);
-  let cx = w / 2;
-  let top = 18;
-  // The part of the view the markers may use.
-  let fieldLeft = 0;
-  let fieldRight = w;
-  let fieldTop = 0;
-  let fieldBottom = h;
-  if (phone) {
-    const gap = room.slot.r - room.slot.l;
-    if (room.shape === 'side' && gap >= 150) {
-      stripWidth = Math.min(360, gap);
-      cx = (room.slot.l + room.slot.r) / 2;
-      top = room.slot.t + 10;
-      fieldTop = room.clear.t;
-    } else {
-      stripWidth = Math.min(360, room.clear.r - room.clear.l);
-      cx = (room.clear.l + room.clear.r) / 2;
-      top = room.clear.t + 10;
-      fieldTop = top + 24;
-    }
-    fieldRight = room.shape === 'side' ? room.clear.r : w;
-    fieldBottom = Math.max(fieldTop + 60, room.clear.b);
-  }
-  ctx.font = FONT;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = 'rgba(8, 12, 20, 0.45)';
-  ctx.fillRect(cx - stripWidth / 2, top - 10, stripWidth, 20);
-  const span = Math.PI * 0.6;
-  const onStrip = (bearing: number): number | null => {
-    let rel = bearing - heading;
-    while (rel > Math.PI) rel -= Math.PI * 2;
-    while (rel < -Math.PI) rel += Math.PI * 2;
-    if (Math.abs(rel) > span) return null;
-    return cx + (rel / span) * (stripWidth / 2 - 8);
-  };
-  const letters: Array<[string, number]> = [['N', 0], ['E', Math.PI / 2], ['S', Math.PI], ['W', -Math.PI / 2]];
-  for (const [letter, bearing] of letters) {
-    const x = onStrip(bearing);
-    if (x === null) continue;
-    ctx.fillStyle = letter === 'N' ? 'rgba(255, 230, 190, 0.95)' : 'rgba(210, 220, 240, 0.6)';
-    ctx.fillText(letter, x, top);
-  }
-  for (let tick = 0; tick < 8; tick += 1) {
-    const x = onStrip((tick / 8) * Math.PI * 2 + Math.PI / 8);
-    if (x === null) continue;
-    ctx.fillStyle = 'rgba(210, 220, 240, 0.3)';
-    ctx.fillRect(x - 0.5, top - 4, 1, 8);
-  }
-  ctx.fillStyle = 'rgba(255, 230, 190, 0.9)';
-  ctx.beginPath();
-  ctx.moveTo(cx, top + 15);
-  ctx.lineTo(cx - 5, top + 21);
-  ctx.lineTo(cx + 5, top + 21);
-  ctx.closePath();
-  ctx.fill();
+  ctx.font = `700 14px ${FACE}`;
+  PENS.forEach((pen, i) => {
+    if (!project(pen.x, 5, pen.z) || !clear(spot.x, spot.y, 34, 14)) return;
+    const held = run.flock.inPen[i];
+    const words = held >= PEN_SIZE ? 'Full' : `${held} of ${PEN_SIZE}`;
+    ctx.fillStyle = PANEL;
+    ctx.beginPath();
+    ctx.roundRect(spot.x - 34, spot.y - 13, 68, 26, 13);
+    ctx.fill();
+    ctx.fillStyle = css[i];
+    ctx.beginPath();
+    ctx.arc(spot.x - 22, spot.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = INK;
+    ctx.fillText(words, spot.x + 7, spot.y + 0.5);
+  });
 
-  // Markers.
-  const margin = phone ? 34 : 46;
-  placed.length = 0;
-  const tanHalf = Math.tan((camera.fov * Math.PI) / 360);
-  if (phone) {
-    // On a narrow view the arrows at the edges also step clear of the markers in view: note where those are first.
-    for (const marker of state.markers) {
-      if (Math.hypot(marker.x - state.playerX, marker.z - state.playerZ) < 6) continue;
-      view.set(marker.x, marker.y, marker.z).applyMatrix4(camera.matrixWorldInverse);
-      if (view.z >= -0.1) continue;
-      const qx = w / 2 + (view.x / (-view.z * tanHalf * camera.aspect)) * (w / 2);
-      const qy = h / 2 - (view.y / (-view.z * tanHalf)) * (h / 2);
-      if (qx > fieldLeft + margin && qx < fieldRight - margin && qy > fieldTop + 12 && qy < fieldBottom - 26) placed.push(qx, qy + 9, 24, 16);
+  // The seahorse the moray is after, or has.
+  const eel = run.eel;
+  const prey = run.flock.horses[eel.state === 'carry' ? eel.held : eel.target];
+  if (prey && eel.out && (eel.hunting || eel.state === 'carry') && project(prey.x, 2, prey.z) && clear(spot.x, spot.y - 20, 18, 34)) {
+    const near = eel.state !== 'seek';
+    const beat = s.reducedMotion || !near ? 1 : 1 + Math.sin(s.time * 14) * 0.12;
+    ctx.strokeStyle = ALARM;
+    ctx.globalAlpha = near ? 1 : 0.65;
+    ctx.lineWidth = near ? 3 : 2;
+    ctx.beginPath();
+    ctx.arc(spot.x, spot.y, 20 * beat, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+    if (near) {
+      ctx.fillStyle = ALARM;
+      ctx.beginPath();
+      ctx.arc(spot.x, spot.y - 34, 11, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#1c0504';
+      ctx.fillText('!', spot.x, spot.y - 33);
     }
   }
-  /** Whether a box that size, centred there, would touch anything already placed. */
-  const taken = (x: number, y: number, halfWide: number, halfTall: number): boolean => {
-    for (let i = 0; i < placed.length; i += 4) if (Math.abs(placed[i] - x) < placed[i + 2] + halfWide && Math.abs(placed[i + 1] - y) < placed[i + 3] + halfTall) return true;
-    return false;
-  };
-  for (const marker of state.markers) {
-    const distance = Math.hypot(marker.x - state.playerX, marker.z - state.playerZ);
-    const bearing = Math.atan2(marker.x - camera.position.x, -(marker.z - camera.position.z));
-    const pip = onStrip(bearing);
-    ctx.fillStyle = marker.color;
-    if (pip !== null) {
-      ctx.beginPath();
-      ctx.arc(pip, top + 6, 3, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    view.set(marker.x, marker.y, marker.z).applyMatrix4(camera.matrixWorldInverse);
-    const depth = -view.z;
-    let sx = 0;
-    let sy = 0;
-    let inside = false;
-    if (depth > 0.1) {
-      sx = w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2);
-      sy = h / 2 - (view.y / (depth * tanHalf)) * (h / 2);
-      inside = phone
-        ? sx > fieldLeft + margin && sx < fieldRight - margin && sy > fieldTop + 12 && sy < fieldBottom - 26
-        : sx > margin && sx < w - margin && sy > margin + 30 && sy < h - margin;
-    }
-    if (distance < 6) continue;
-    const pulse = marker.urgent && !state.reducedMotion ? 1 + 0.15 * Math.sin(state.time * 6) : 1;
-    if (inside) {
-      const size = 6 * pulse;
-      ctx.globalAlpha = Math.min(1, 0.35 + distance / 40);
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - size);
-      ctx.lineTo(sx + size, sy);
-      ctx.lineTo(sx, sy + size);
-      ctx.lineTo(sx - size, sy);
-      ctx.closePath();
-      ctx.fill();
-      ctx.fillStyle = 'rgba(240, 236, 226, 0.9)';
-      ctx.fillText(`${Math.round(distance)} m`, sx, sy + size + 11);
-      ctx.globalAlpha = 1;
-    } else {
-      // Off screen: an arrow on the edge, pointing the way.
-      let dx = view.x;
-      let dy = -view.y;
-      // Behind the camera: send the arrow to the bottom edge, on the side to turn towards.
-      if (depth <= 0.1) { dy = Math.abs(dy) + Math.abs(view.z) * 0.5 + 0.001; if (Math.abs(dx) < 0.001) dx = 0.001; }
-      const angle = Math.atan2(dy, dx);
-      const rx = phone ? (fieldRight - fieldLeft) / 2 - margin : w / 2 - margin;
-      const ry = phone ? Math.max(20, (fieldBottom - fieldTop) / 2 - 18) : h / 2 - margin - 10;
-      const scale = 1 / Math.max(Math.abs(Math.cos(angle)) / rx, Math.abs(Math.sin(angle)) / ry);
-      let ex = (phone ? (fieldLeft + fieldRight) / 2 : w / 2) + Math.cos(angle) * scale;
-      // Kept above the meters and counters along the bottom.
-      let ey = phone ? (fieldTop + fieldBottom) / 2 + Math.sin(angle) * scale : Math.min(h - 124, h / 2 + 10 + Math.sin(angle) * scale);
-      // On a tablet, where the kit shows its action buttons on a wide view: not under them.
-      if (!phone && room.touch && ex > room.buttons.l - 30 && ey > room.buttons.t - 24 && ey < room.buttons.b + 24) ex = room.buttons.l - 30;
-      const words = `${Math.round(distance)} m`;
-      const wordsX = ex - Math.cos(angle) * 26;
-      const wordsDown = -Math.sin(angle) * 20;
-      let worded = true;
-      if (phone) {
-        // On a narrow view an arrow and its distance take the nearest free row on their edge, instead of sitting on
-        // another arrow or on a marker in view. With no row free the arrow goes without its distance.
-        const half = ctx.measureText(words).width / 2 + 3;
-        worded = false;
-        for (let step = 0; step < 28 && !worded; step += 1) {
-          for (const sign of step === 0 ? [1] : [1, -1]) {
-            const y = ey + sign * step * 8;
-            if (y < fieldTop + 10 || y > fieldBottom - 10) continue;
-            if (taken(ex, y, 13, 10) || taken(wordsX, y + wordsDown, half, 9)) continue;
-            ey = y;
-            worded = true;
-            break;
-          }
-        }
-        if (worded) placed.push(ex, ey, 13, 10, wordsX, ey + wordsDown, half, 9);
-      }
+
+  // Pointers around the diver: to the nearest open pen while leading, and to the moray while it hunts.
+  if (project(run.x, s.diverY, run.z)) {
+    const cx = spot.x;
+    const cy = spot.y;
+    const point = (x: number, z: number, color: string, size: number): void => {
+      const dx = x - run.x;
+      const dz = z - run.z;
+      const right = -dx * Math.cos(s.yaw) + dz * Math.sin(s.yaw);
+      const ahead = dx * Math.sin(s.yaw) + dz * Math.cos(s.yaw);
+      const a = Math.atan2(-ahead * 0.84, right);
+      const r = Math.min(w, h) * 0.13 + 14;
       ctx.save();
-      ctx.translate(ex, ey);
-      ctx.rotate(angle);
+      ctx.translate(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
+      ctx.rotate(a);
+      ctx.fillStyle = color;
+      ctx.strokeStyle = 'rgba(2, 16, 22, 0.8)';
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.moveTo(11 * pulse, 0);
-      ctx.lineTo(-6, -7 * pulse);
-      ctx.lineTo(-2, 0);
-      ctx.lineTo(-6, 7 * pulse);
+      ctx.moveTo(size, 0);
+      ctx.lineTo(-size * 0.7, -size * 0.75);
+      ctx.lineTo(-size * 0.3, 0);
+      ctx.lineTo(-size * 0.7, size * 0.75);
       ctx.closePath();
+      ctx.stroke();
       ctx.fill();
       ctx.restore();
-      ctx.fillStyle = 'rgba(240, 236, 226, 0.85)';
-      if (worded) ctx.fillText(words, wordsX, ey + wordsDown);
+    };
+    if (run.flock.following > 0) {
+      let best = Infinity;
+      let to = -1;
+      PENS.forEach((pen, i) => {
+        const d = Math.hypot(pen.x - run.x, pen.z - run.z);
+        if (run.flock.inPen[i] < PEN_SIZE && d < best) { best = d; to = i; }
+      });
+      if (to >= 0 && best > 9) point(PENS[to].x, PENS[to].z, css[to], 13);
     }
+    if (eel.out && (eel.hunting || eel.state === 'carry') && Math.hypot(eel.x - run.x, eel.z - run.z) > 7) point(eel.x, eel.z, ALARM, 11);
   }
 
-  // The ring that fills while lighting.
-  if (state.channel) {
-    view.set(state.channel.x, state.channel.y, state.channel.z).applyMatrix4(camera.matrixWorldInverse);
-    const depth = -view.z;
-    if (depth > 0.1) {
-      const sx = w / 2 + (view.x / (depth * tanHalf * camera.aspect)) * (w / 2);
-      const sy = h / 2 - (view.y / (depth * tanHalf)) * (h / 2);
-      ctx.lineWidth = 5;
-      ctx.lineCap = 'round';
-      ctx.strokeStyle = 'rgba(10, 14, 22, 0.6)';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 20, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.strokeStyle = 'rgba(255, 190, 110, 0.95)';
-      ctx.beginPath();
-      ctx.arc(sx, sy, 20, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.min(1, state.channel.progress));
-      ctx.stroke();
-    }
-  }
+  drawChart(ctx, chart, s);
 }
