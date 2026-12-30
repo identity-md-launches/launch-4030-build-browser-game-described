@@ -9,7 +9,7 @@ export const REACH = 42;
 export const PEN_RADIUS = 5.2;
 /** Half the width of a pen's gate, as an angle seen from the pen's middle. */
 export const GATE_HALF = 0.62;
-export const PEN_SIZE = 8;
+export const PEN_SIZE = 12;
 
 export interface Circle { readonly x: number; readonly z: number; readonly r: number }
 export interface PenSite {
@@ -72,6 +72,17 @@ export const ROCKS: readonly Circle[] = [
   { x: 7.5, z: -6.5, r: 1.3 },
   { x: -7, z: -1.5, r: 1.1 },
   { x: -4, z: -39, r: 1.8 },
+];
+
+/** Beds of giant clams. The first is near where a run starts; two lie at the mouths of the moray's holes. */
+export const CLAMS: readonly { readonly x: number; readonly z: number }[] = [
+  { x: 1.5, z: -11 },
+  { x: 31, z: -20 },
+  { x: -31, z: -20 },
+  { x: 0, z: 36.5 },
+  { x: -8.5, z: 12.5 },
+  { x: 36.5, z: 17 },
+  { x: -36.5, z: 17 },
 ];
 
 const hash = (x: number, z: number): number => {

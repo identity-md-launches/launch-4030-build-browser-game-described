@@ -1,7 +1,8 @@
 // How the seahorses move. They keep together, shy away from a diver swimming
 // at them, follow a diver who is calling, scatter from the eel, and shelter in
-// kelp. A pen lets a seahorse in only through its gate, and only when the
+// kelp or around a planted lantern. A pen lets a seahorse in only through its gate, and only when the
 // diver has just been herding it.
+import { LANTERN_GATHER, type Lantern } from './lanterns';
 import { type Circle, GATE_HALF, KELP, PENS, PEN_RADIUS, PEN_SIZE, REACH, kelpAt, resolve, turnTo } from './map';
 
 export interface Horse {
@@ -34,9 +35,9 @@ export interface DiverState {
 
 export const CALL_RANGE = 13;
 export const PUSH_RANGE = 6;
-/** They come in three shoals of ten: one is there at the start, the others drift in as it empties. */
-export const FLOCK_SIZE = 30;
-export const SHOAL = 10;
+/** They come in five shoals of nine: one is there at the start, the others drift in as it empties. */
+export const FLOCK_SIZE = 45;
+export const SHOAL = 9;
 /** How many one call can hold at a time. The nearest are held; the rest have to be driven. */
 export const CALL_HOLDS = 5;
 
@@ -63,7 +64,7 @@ export class Flock {
     this.arrive(0, 0);
   }
 
-  /** The next shoal: three groups, in three stands of kelp away from the diver and from each other. */
+  /** The next shoal: three groups, in three stands of kelp away from the diver, from each other and, where it can, from the pens still open. */
   arrive(x: number, z: number): void {
     const first = this.shoals * SHOAL;
     if (first >= FLOCK_SIZE) return;
@@ -77,6 +78,7 @@ export class Flock {
       for (const k of KELP) {
         if (taken.includes(k)) continue;
         let score = Math.min(30, Math.hypot(k.x - x, k.z - z)) + Math.random() * 14;
+        PENS.forEach((pen, p) => { if (this.inPen[p] < PEN_SIZE && Math.hypot(k.x - pen.x, k.z - pen.z) < 22) score -= 7; });
         for (const t of taken) if (Math.hypot(k.x - t.x, k.z - t.z) < 24) score -= 20;
         if (score > best) { best = score; pick = k; }
       }
@@ -113,7 +115,7 @@ export class Flock {
   }
 
   /** One step. Calls `entered` for each seahorse that has just gone into a pen. */
-  step(dt: number, clock: number, diver: DiverState, eel: { x: number; z: number; fearsome: boolean }, current: { x: number; z: number }, entered: (horse: number, pen: number) => void): void {
+  step(dt: number, clock: number, diver: DiverState, eels: readonly { x: number; z: number; fearsome: boolean }[], current: { x: number; z: number }, lanterns: readonly Lantern[], entered: (horse: number, pen: number) => void): void {
     this.listen(diver);
     for (let i = 0; i < this.horses.length; i += 1) {
       const h = this.horses[i];
@@ -171,11 +173,25 @@ export class Flock {
         } else if (h.herded > 0) top = 2.4;
       }
 
-      // The eel.
-      const ex = h.x - eel.x;
-      const ez = h.z - eel.z;
-      const ed = Math.hypot(ex, ez) || 1;
-      if (eel.fearsome && ed < 6.5) {
+      // A planted lantern: those the call does not hold come to it and stay.
+      let sheltered = false;
+      for (const l of lanterns) {
+        if (l.left <= 0 || this.heard.has(i)) continue;
+        const lx = l.x - h.x;
+        const lz = l.z - h.z;
+        const ld = Math.hypot(lx, lz) || 1;
+        if (ld > LANTERN_GATHER) continue;
+        sheltered = true;
+        if (d > PUSH_RANGE * 0.6) h.calm = Math.max(h.calm, 0.3);
+        if (ld > 2.6) { ax += (lx / ld) * 5; az += (lz / ld) * 5; top = Math.max(top, 2.8); }
+      }
+
+      // The morays.
+      for (const eel of eels) {
+        const ex = h.x - eel.x;
+        const ez = h.z - eel.z;
+        const ed = Math.hypot(ex, ez) || 1;
+        if (!eel.fearsome || ed > 6.5) continue;
         ax += (ex / ed) * 13 * (1 - ed / 8);
         az += (ez / ed) * 13 * (1 - ed / 8);
         top = Math.max(top, 4.2);
@@ -218,8 +234,9 @@ export class Flock {
       h.vz += (az - h.vz * drag) * dt;
       const v = Math.hypot(h.vx, h.vz);
       if (v > top) { const k = 1 + (top / v - 1) * Math.min(1, dt * 8); h.vx *= k; h.vz *= k; }
-      h.x += (h.vx + current.x * (1 - cover * 0.9)) * dt;
-      h.z += (h.vz + current.z * (1 - cover * 0.9)) * dt;
+      const carried = sheltered ? 0.05 : 1 - cover * 0.9;
+      h.x += (h.vx + current.x * carried) * dt;
+      h.z += (h.vz + current.z * carried) * dt;
       resolve(h, 0.6, REACH - 1.5);
 
       // Pen walls.
@@ -270,7 +287,7 @@ export class Flock {
   private stepPenned(h: Horse, i: number, dt: number, clock: number): void {
     const pen = PENS[h.pen];
     const a = clock * 0.35 + (i * Math.PI * 2) / PEN_SIZE;
-    const r = 2 + Math.sin(clock * 0.5 + h.phase) * 0.6;
+    const r = (i % 2 ? 3.3 : 1.7) + Math.sin(clock * 0.5 + h.phase) * 0.4;
     const tx = pen.x + Math.sin(a) * r;
     const tz = pen.z + Math.cos(a) * r;
     const vx = Math.max(-3, Math.min(3, (tx - h.x) * 1.6));

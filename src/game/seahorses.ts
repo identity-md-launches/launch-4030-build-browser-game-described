@@ -3,6 +3,7 @@
 // that shows through the kelp.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
+import type { Eel } from './eel';
 import { FLOCK_SIZE, type Horse } from './flock';
 import { floorAt } from './map';
 import { join, part, sweep, v } from './shapes';
@@ -13,7 +14,7 @@ export interface Seahorses {
   /** Height a seahorse swims at. */
   heightOf(horse: Horse, index: number, clock: number): number;
   colorOf(index: number): THREE.Color;
-  update(dt: number, clock: number, horses: readonly Horse[], heldY: number): void;
+  update(dt: number, clock: number, horses: readonly Horse[], eels: readonly Eel[]): void;
 }
 
 const HUES = [0xffb648, 0xff7f9f, 0x58ecc8, 0xffe27a, 0x8fb4ff];
@@ -57,7 +58,7 @@ export function buildSeahorses(kit: Kit, scene: THREE.Scene): Seahorses {
   scene.add(bodies);
 
   const glow = glowTexture(kit);
-  const pools = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glow, transparent: true, opacity: 0.5, blending: THREE.AdditiveBlending, depthWrite: false }), FLOCK_SIZE);
+  const pools = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glow, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }), FLOCK_SIZE);
   pools.frustumCulled = false;
   scene.add(pools);
 
@@ -84,10 +85,10 @@ export function buildSeahorses(kit: Kit, scene: THREE.Scene): Seahorses {
   return {
     heightOf,
     colorOf: (i) => colors[i],
-    update(_dt, clock, horses, heldY) {
+    update(_dt, clock, horses, eels) {
       horses.forEach((h, i) => {
         const shown = h.state !== 'gone' && h.state !== 'away';
-        const y = h.state === 'held' ? heldY : heightOf(h, i, clock);
+        const y = h.state === 'held' ? (eels.find((eel) => eel.held === i)?.y ?? 1.5) + 0.1 : heightOf(h, i, clock);
         const speed = Math.hypot(h.vx, h.vz);
         at.set(h.x, y, h.z);
         const fright = h.panic > 0 || h.state === 'held' ? Math.sin(clock * 26 + i) * 0.2 : 0;

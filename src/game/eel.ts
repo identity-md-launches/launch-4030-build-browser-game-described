@@ -1,9 +1,10 @@
 // How the moray hunts. It rests inside the rim, comes out for the seahorse
 // that has strayed furthest from company, circles in, rears back, and
 // strikes. What it catches it carries home, and until it gets there a flash
-// of the lamp makes it let go.
+// of the lamp makes it let go. It will not swim into a lantern's light.
 import { DENS, floorAt, kelpAt, resolve, turnTo } from './map';
 import type { Horse } from './flock';
+import { LANTERN_GUARD, type Lantern } from './lanterns';
 
 export type EelState = 'rest' | 'seek' | 'rear' | 'strike' | 'carry' | 'flee';
 
@@ -16,6 +17,8 @@ export const DIVER = -1;
 const NOBODY = -2;
 /** How far inside the rim it rests: past the cliffs, out of sight. */
 const INNER = 53;
+
+const lit = (lanterns: readonly Lantern[], x: number, z: number): boolean => lanterns.some((l) => l.left > 0 && Math.hypot(l.x - x, l.z - z) < LANTERN_GUARD);
 
 export class Eel {
   x = 0;
@@ -31,14 +34,17 @@ export class Eel {
   /** Rises as pens fill: it swims faster and rests less. */
   anger = 0;
   den = 1;
+  /** Seconds it rests after a hunt, before its temper shortens that. */
+  restFor = 10;
   private patience = 0;
   private rethink = 0;
 
-  reset(rest: number): void {
-    this.den = 1;
-    this.x = Math.sin(DENS[1].angle) * INNER;
-    this.z = Math.cos(DENS[1].angle) * INNER;
-    this.heading = DENS[1].angle + Math.PI;
+  /** Back in its hole, to come out after `rest` seconds. */
+  reset(rest: number, den = 1): void {
+    this.den = den;
+    this.x = Math.sin(DENS[den].angle) * INNER;
+    this.z = Math.cos(DENS[den].angle) * INNER;
+    this.heading = DENS[den].angle + Math.PI;
     this.state = 'rest';
     this.timer = rest;
     this.target = NOBODY;
@@ -68,18 +74,28 @@ export class Eel {
     });
   }
 
-  private choose(horses: readonly Horse[], prey: EelPrey): void {
+  private choose(horses: readonly Horse[], prey: EelPrey, lanterns: readonly Lantern[]): void {
     let best = this.patience > 9 ? -99 : 2.5;
     this.target = NOBODY;
     for (let i = 0; i < horses.length; i += 1) {
       const h = horses[i];
-      if (h.state !== 'free') continue;
+      if (h.state !== 'free' || lit(lanterns, h.x, h.z)) continue;
       let company = 0;
       for (const o of horses) if (o !== h && o.state === 'free' && Math.hypot(o.x - h.x, o.z - h.z) < 5) company += 1;
       const diver = Math.hypot(prey.diverX - h.x, prey.diverZ - h.z);
       const score = 7 - Math.min(5, company) * 1.7 + Math.min(12, diver) * 0.25
         - Math.hypot(this.x - h.x, this.z - h.z) * 0.12 - kelpAt(h.x, h.z) * 5;
       if (score > best) { best = score; this.target = i; }
+    }
+  }
+
+  /** Light holds it off. A strike already begun carries through. */
+  private shun(lanterns: readonly Lantern[]): void {
+    for (const l of lanterns) {
+      const d = Math.hypot(this.x - l.x, this.z - l.z) || 0.01;
+      if (l.left <= 0 || d > LANTERN_GUARD) continue;
+      this.x = l.x + ((this.x - l.x) / d) * LANTERN_GUARD;
+      this.z = l.z + ((this.z - l.z) / d) * LANTERN_GUARD;
     }
   }
 
@@ -91,7 +107,7 @@ export class Eel {
     this.z += Math.cos(this.heading) * this.speed * dt;
   }
 
-  step(dt: number, horses: readonly Horse[], prey: EelPrey): EelNews {
+  step(dt: number, horses: readonly Horse[], prey: EelPrey, lanterns: readonly Lantern[]): EelNews {
     const den = DENS[this.den];
     const pace = 1 + this.anger * 0.12;
     const toDiver = Math.hypot(prey.diverX - this.x, prey.diverZ - this.z);
@@ -119,9 +135,9 @@ export class Eel {
       }
       this.rethink -= dt;
       const prior = horses[this.target];
-      if (this.rethink <= 0 || (this.target >= 0 && prior?.state !== 'free')) { this.rethink = 1.4; this.choose(horses, prey); }
+      if (this.rethink <= 0 || (this.target >= 0 && prior?.state !== 'free')) { this.rethink = 1.4; this.choose(horses, prey, lanterns); }
       // A diver this close is a threat, and it bites.
-      if (toDiver < 3.6 && prey.diverSafe === false) this.target = DIVER;
+      if (toDiver < 3.6 && !prey.diverSafe && !lit(lanterns, prey.diverX, prey.diverZ)) this.target = DIVER;
       let tx = prey.diverX;
       let tz = prey.diverZ;
       const aimed = horses[this.target];
@@ -134,6 +150,7 @@ export class Eel {
       }
       this.steer(dt, tx, tz, 4.6 * pace, 2.8);
       resolve(this, 0.7);
+      this.shun(lanterns);
       if (this.target !== NOBODY && Math.hypot(tx - this.x, tz - this.z) < 6.2 && Math.abs(turnTo(this.heading, Math.atan2(tx - this.x, tz - this.z))) < 0.7) {
         this.state = 'rear';
         this.timer = 0.85 / pace;
@@ -188,7 +205,7 @@ export class Eel {
     }
     if (r > INNER - 1) {
       this.state = 'rest';
-      this.timer = Math.max(4.5, 10 - this.anger * 2);
+      this.timer = Math.max(3.5, this.restFor - this.anger * 2);
     }
     return 'none';
   }

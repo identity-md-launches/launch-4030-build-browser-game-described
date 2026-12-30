@@ -3,9 +3,11 @@
 //
 // This file puts the pieces together: it turns the player's input into a step
 // of the run, and what happened in the step into light, sound and words. The
-// rules are in run.ts (with flock.ts and eel.ts), the map in map.ts, the place
-// in reef.ts and pens.ts, the creatures in diver.ts, seahorses.ts and
-// moray.ts, sound in audio.ts and what is drawn over the view in overlay.ts.
+// rules are in run.ts (with flock.ts, eel.ts, jellies.ts, clams.ts, lanterns.ts
+// and surge.ts, and the numbers in tuning.ts), the map in map.ts, the place in
+// reef.ts, pens.ts, shells.ts and lamps.ts, the creatures in diver.ts,
+// seahorses.ts, moray.ts and medusae.ts, sound in audio.ts, what is said in
+// coach.ts and what is drawn over the view in overlay.ts.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
@@ -13,16 +15,21 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
+import { Coach } from './coach';
 import { buildDiver } from './diver';
 import { CALL_HOLDS, CALL_RANGE } from './flock';
+import { buildLamps } from './lamps';
+import { LANTERN_GUARD, LANTERN_LIFE, MOST_LANTERNS } from './lanterns';
 import { floorAt, PENS, PEN_SIZE } from './map';
+import { buildMedusae } from './medusae';
 import { buildMoray } from './moray';
-import { clearOverlay, drawOverlay } from './overlay';
+import { clearOverlay, drawOverlay, POPUP_LIFE, type Popup } from './overlay';
 import { Particles } from './particles';
 import { buildPens } from './pens';
 import { buildReef, reflections } from './reef';
 import { FLASH_RANGE, GOAL, KICK_SPEED, Run, SWIM_SPEED, type Ending, type RunEvent } from './run';
 import { buildSeahorses } from './seahorses';
+import { buildShells } from './shells';
 import { water } from './water';
 
 const minutes = (seconds: number): string => `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.floor(Math.max(0, seconds) % 60)).padStart(2, '0')}`;
@@ -40,15 +47,19 @@ function setup(kit: Kit): Game {
   const reef = buildReef(kit, scene);
   const pens = buildPens(kit, scene, reef);
   const herd = buildSeahorses(kit, scene);
-  const moray = buildMoray(kit, scene);
+  const medusae = buildMedusae(kit, scene);
+  const lamps = buildLamps(kit, scene, MOST_LANTERNS);
   const diver = buildDiver(kit);
   scene.add(diver.group);
   const particles = new Particles(kit.quality === 'low' ? 700 : 1600);
   scene.add(particles.points);
   const sound = createSound(kit);
   const run = new Run();
-  run.start(false);
-  moray.reset(run.eel);
+  run.start('');
+  const morays = run.eels.map((eel) => { const view = buildMoray(kit, scene); view.reset(eel); return view; });
+  const shells = buildShells(kit, scene, run.clams.all);
+  const coach = new Coach(kit);
+  let popups: Popup[] = [];
 
   // Rings that run out along the sea floor: three for the call, one for the flash.
   const ringShape = new THREE.RingGeometry(0.955, 1, 96).rotateX(-Math.PI / 2);
@@ -81,15 +92,18 @@ function setup(kit: Kit): Game {
   let lastHeading = 0;
   let turning = 0;
   let playing = false;
-  let toldFlash = false;
+  /** Seconds left of a hit's short slowing of time. */
+  let slow = 0;
+  /** 1 on a kick, falling to 0: the view draws back a little. */
+  let rush = 0;
   let bubbleIn = 0;
 
   const placeCamera = (dt: number, snap: boolean): void => {
     wanted.set(run.x + run.vx * 0.35, 1.5, run.z + run.vz * 0.35);
     if (snap) focus.copy(wanted); else focus.lerp(wanted, 1 - Math.exp(-dt * 5));
     // A narrow view stands further back, so as much of the basin fits across it.
-    const far = (playing ? 24 : 19) * Math.max(1, Math.min(1.45, 0.8 / camera.aspect));
-    camFar += (far - camFar) * (snap ? 1 : 1 - Math.exp(-dt * 2));
+    const far = ((playing ? 24 : 19) + rush * 2.4) * Math.max(1, Math.min(1.45, 0.8 / camera.aspect));
+    camFar += (far - camFar) * (snap ? 1 : 1 - Math.exp(-dt * (rush > 0 ? 6 : 2)));
     const flat = Math.cos(camPitch) * camFar;
     camera.position.set(focus.x - Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * camFar, focus.z - Math.cos(camYaw) * flat);
     if (shake > 0.001) {
@@ -107,6 +121,9 @@ function setup(kit: Kit): Game {
     clock += dt;
     hurt = Math.max(0, hurt - dt * 1.8);
     flash = Math.max(0, flash - dt * 2.6);
+    rush = Math.max(0, rush - dt * 2.4);
+    for (const p of popups) p.age += dt;
+    popups = popups.filter((p) => p.age < POPUP_LIFE);
     const near = playing ? Math.min(1, Math.max(0, 1 - run.tide / 25)) : run.ending === 'tide' ? 1 : 0;
     turn += (near - turn) * Math.min(1, dt * 1.5);
     const spin = Math.atan2(Math.sin(run.heading - lastHeading), Math.cos(run.heading - lastHeading)) / Math.max(dt, 0.001);
@@ -121,11 +138,17 @@ function setup(kit: Kit): Game {
 
     water.uDiver.value.set(run.x, y, run.z);
     water.uEye.value.copy(camera.position);
-    water.uCurrent.value.set(run.current.x, run.current.z);
+    // Plants bend with the water, and only so far.
+    const flow = Math.hypot(run.current.x, run.current.z);
+    const bend = flow > 1.5 ? 1.5 / flow : 1;
+    water.uCurrent.value.set(run.current.x * bend, run.current.z * bend);
     reef.update(dt, clock, focus, turn);
     pens.update(dt, clock, run.flock.inPen);
-    herd.update(dt, clock, run.flock.horses, run.eel.y + 0.1);
-    moray.update(dt, clock, run.eel);
+    herd.update(dt, clock, run.flock.horses, run.eels);
+    run.eels.forEach((eel, i) => morays[i].update(dt, clock, eel));
+    medusae.update(clock, run.bloom.jellies);
+    shells.update(dt, clock, run.clams.all);
+    lamps.update(dt, clock, run.lanterns.all);
 
     callShown += ((run.calling ? 1 : 0) - callShown) * Math.min(1, dt * 8);
     callRings.forEach((ring, i) => {
@@ -151,6 +174,18 @@ function setup(kit: Kit): Game {
       const r = Math.sqrt(Math.random()) * 20;
       particles.emit({ x: focus.x + Math.cos(a) * r, y: 0.6 + Math.random() * 6, z: focus.z + Math.sin(a) * r, vx: run.current.x * 1.6, vy: 0.05, vz: run.current.z * 1.6, life: 5, size: 0.12, r: 0.2, g: 0.42, b: 0.4 });
     }
+    // A surge drives silt across the whole view.
+    const gusts = run.surge.power * 170 * dt * (kit.quality === 'low' ? 0.4 : 1);
+    for (let i = Math.floor(gusts + Math.random()); i > 0; i -= 1) {
+      const side = (Math.random() - 0.5) * 44;
+      const back = -6 - Math.random() * 18;
+      const pace = 13 + Math.random() * 7;
+      const { x, z } = run.surge;
+      particles.emit({ x: focus.x + x * back + z * side, y: 0.5 + Math.random() * 4.5, z: focus.z + z * back - x * side, vx: x * pace, vy: 0.1, vz: z * pace, life: 1.5, size: 0.24, r: 0.24, g: 0.5, b: 0.5 });
+    }
+    // What a moray carries leaves a trail to follow, and a lit lantern sheds sparks.
+    for (const eel of run.eels) if (eel.state === 'carry' && Math.random() < dt * 24) particles.emit({ x: eel.x, y: eel.y, z: eel.z, vx: (Math.random() - 0.5) * 0.6, vy: 0.6, vz: (Math.random() - 0.5) * 0.6, life: 1.6, size: 0.3, r: 1.2, g: 0.35, b: 0.25, drag: 1 });
+    for (const l of run.lanterns.all) if (l.left > 0 && Math.random() < dt * 7) particles.emit({ x: l.x + 0.6, y: floorAt(l.x, l.z) + 2.3, z: l.z, vx: (Math.random() - 0.5) * 0.7, vy: 0.9, vz: (Math.random() - 0.5) * 0.7, life: 1.5, size: 0.2, r: 1, g: 0.75, b: 0.4, lift: 0.4 });
     // Followers trail light, so it is plain who is coming along.
     run.flock.horses.forEach((h, i) => {
       if (h.state !== 'free' || h.herded <= 0 || Math.random() > dt * 9) return;
@@ -164,12 +199,25 @@ function setup(kit: Kit): Game {
   const burst = (e: RunEvent, count: number, speed: number, color: THREE.Color, k: number): void => particles.burst(e.x, 1.8, e.z, count, speed, 0.9, 0.4, color.r * k, color.g * k, color.b * k, 0.6);
   const PALE = new THREE.Color(0xeafff6);
   const BLOOD = new THREE.Color(0xff4a3a);
-  const word = (input: InputState, touch: string, keys: string, pad: string): string => (input.device === 'touch' ? touch : input.device === 'gamepad' ? pad : keys);
+  const GOLD = new THREE.Color(0xffc978);
+  const VIOLET = new THREE.Color(0xb98cff);
+  const pop = (e: RunEvent, text: string, tone: 'good' | 'bad' = 'good'): void => {
+    // The same words from the same moment are said once, a little higher each time.
+    const stacked = popups.filter((p) => p.age < 0.5 && Math.hypot(p.x - e.x, p.z - e.z) < 3).length;
+    if (popups.length < 12) popups.push({ x: e.x, y: 3.2 + stacked * 1.1, z: e.z, text, tone, age: 0 });
+  };
+  /** A blow: the view jolts and time drags for a moment. */
+  const jolt = (force: number, drag: number): void => {
+    hurt = Math.max(hurt, force);
+    if (kit.reducedMotion) return;
+    shake = Math.max(shake, force * 1.1);
+    slow = drag;
+  };
 
   const show = (e: RunEvent, input: InputState): void => {
-    const say = kit.hud.say;
+    coach.hear(e, run, input);
     switch (e.kind) {
-      case 'kick': sound.play('kick'); particles.burst(e.x, diverY(), e.z, 16, 3, 0.8, 0.22, 0.4, 0.7, 0.75, 1.5); break;
+      case 'kick': sound.play('kick'); if (!kit.reducedMotion) rush = 1; particles.burst(e.x, diverY(), e.z, 16, 3, 0.8, 0.22, 0.4, 0.7, 0.75, 1.5); break;
       case 'flash':
         sound.play('flash');
         flash = 1;
@@ -177,65 +225,85 @@ function setup(kit: Kit): Game {
         flashRing.mesh.position.set(e.x, 1.4, e.z);
         burst(e, 34, 12, PALE, 1.4);
         break;
-      case 'dim': sound.play('dim'); break;
-      case 'winded': sound.play('winded'); break;
+      case 'dim': sound.play('dim'); pop(e, 'Lamp recharging', 'bad'); break;
+      case 'winded': sound.play('winded'); pop(e, 'Out of breath', 'bad'); break;
       case 'ready': sound.play('ready'); break;
-      case 'pen': sound.chime(e.n); burst(e, 18, 4, PALE, 0.9); break;
+      case 'pen': sound.chime(e.n); burst(e, 18, 4, PALE, 0.9); pop(e, e.n > 1 ? `+${Math.round(e.gain)} s, ${e.n} in a row` : `+${Math.round(e.gain)} s`); break;
       case 'full': {
         sound.play('full');
         const color = new THREE.Color(PENS[e.n]?.color ?? 0xffffff);
         particles.burst(e.x, 1.5, e.z, 90, 9, 1.8, 0.5, color.r * 1.8, color.g * 1.8, color.b * 1.8, 1.4);
-        const left = PENS.length - run.full;
-        if (left > 0) say(`${PENS[e.n]?.name ?? 'The'} pen is full. The tide holds a little longer. ${left === 1 ? 'One pen' : 'Two pens'} to go.`, 5);
+        pop(e, `Pen full, +${Math.round(e.gain)} s`);
+        if (!kit.reducedMotion) shake = 0.35;
         break;
       }
-      case 'shoal': sound.play('shoal'); say('Another shoal has come into the kelp. Your chart shows where.', 5); break;
+      case 'shoal': sound.play('shoal'); coach.once('shoal', 'Another shoal has come into the kelp. Your chart shows where.', 5); break;
       case 'eelOut':
         sound.play('growl');
-        say(toldFlash ? 'The moray is out.' : `The moray is out, and it takes strays. ${word(input, 'Tap Flash', 'Right click or press G', 'Pull the left trigger')} to drive it off.`, toldFlash ? 2.5 : 6);
-        toldFlash = true;
         break;
       case 'rear': sound.play('growl'); break;
       case 'strike': sound.play('strike'); break;
-      case 'caught': sound.play('caught'); burst(e, 22, 5, BLOOD, 1.3); say('It has one. Flash it before it gets home.', 3.5); break;
+      case 'caught': sound.play('caught'); burst(e, 22, 5, BLOOD, 1.3); break;
       case 'swallowed': {
         sound.play('swallowed');
-        say(e.n > 0 ? `Lost one. You can lose ${e.n} more and still fill the pens.` : e.n === 0 ? 'Lost one. You need every seahorse that is left.' : '', 4);
         break;
       }
-      case 'rescue': sound.play('rescue'); burst(e, 30, 6, PALE, 1.3); say('It let go.', 2); break;
-      case 'repel': sound.play('repel'); break;
+      case 'rescue': sound.play('rescue'); burst(e, 30, 6, PALE, 1.3); pop(e, 'Saved, +150'); break;
+      case 'repel': sound.play('repel'); burst(e, 24, 8, PALE, 1.1); pop(e, 'Driven off, +60'); if (!kit.reducedMotion) slow = 0.1; break;
       case 'bite':
         sound.play('bite');
-        hurt = 1;
-        if (!kit.reducedMotion) shake = 1.1;
+        jolt(1, 0.16);
         burst(e, 26, 6, BLOOD, 1.4);
         break;
-      case 'tideLow': sound.play('tide'); say('The tide is about to turn. Pen a seahorse to hold it off.', 4.5); break;
+      case 'sting':
+        sound.play('sting');
+        jolt(0.6, 0.1);
+        burst(e, 34, 7, VIOLET, 1.6);
+        pop(e, 'Stung', 'bad');
+        break;
+      case 'startle': sound.play('startle'); burst(e, 8, 3.5, VIOLET, 1.1); break;
+      case 'shove': sound.play('shove'); burst(e, 20, 7, VIOLET, 0.9); break;
+      case 'eelStung': sound.play('sting'); sound.play('repel'); burst(e, 60, 9, VIOLET, 1.8); pop(e, 'Stung it, +100'); if (!kit.reducedMotion) slow = 0.12; break;
+      case 'clam': sound.play('clam'); particles.burst(e.x, 1.6, e.z, 12, 1.6, 1.4, 0.18, 0.4, 0.7, 0.75, 2); break;
+      case 'pearl': sound.play('pearl'); burst(e, 36, 6, GOLD, 1.5); pop(e, 'Pearl, breath full'); break;
+      case 'pinch': sound.play('pinch'); jolt(0.6, 0.1); burst(e, 16, 5, BLOOD, 1.1); break;
+      case 'lantern': sound.play('lantern'); burst(e, 44, 8, GOLD, 1.5); if (!kit.reducedMotion) shake = 0.25; break;
+      case 'noLantern': sound.play('dim'); pop(e, 'No pearl', 'bad'); break;
+      case 'lanternOut': sound.play('lanternOut'); burst(e, 16, 3, GOLD, 0.7); break;
+      case 'surgeWarn': sound.play('surgeWarn'); break;
+      case 'surge': sound.play('surge'); if (!kit.reducedMotion) shake = 0.45; break;
+      case 'act': sound.play('act'); break;
+      case 'mate': sound.play('mate'); break;
+      case 'tideLow': sound.play('tide'); break;
       case 'won': sound.play('win'); break;
       case 'lost': sound.play('lose'); break;
     }
   };
 
+  let goalShown = '';
   const readouts = (): void => {
     const hud = kit.hud;
     const penned = run.flock.penned;
-    hud.objective(run.flock.following > 0 ? 'Lead them through a pen gate' : `Fill the three pens: ${run.full} of ${PENS.length}`);
+    const taken = run.eels.some((eel) => eel.state === 'carry');
+    const goal = taken ? 'Flash the moray before it gets home' : run.flock.following > 0 ? 'Lead them through a pen gate' : `Fill the three pens: ${run.full} of ${PENS.length}`;
+    // Only when it changes: writing the same words again makes the page lay itself out again.
+    if (goal !== goalShown) { goalShown = goal; hud.objective(goal); }
     hud.meter('health', 'Health', run.health);
-    hud.meter('breath', run.winded ? 'Catching breath' : 'Breath', run.breath);
+    hud.meter('breath', 'Breath', run.breath);
     hud.meter('lamp', 'Lamp', run.lamp);
     hud.counter('tide', 'Tide turns', minutes(Math.ceil(run.tide)));
     hud.counter('penned', 'Penned', `${penned} / ${GOAL}`);
+    hud.counter('pearls', 'Lanterns', String(run.pearls));
     hud.counter('score', 'Score', String(run.score));
-    drawOverlay(hud.canvas, hud.layout(), { camera, yaw: camYaw, run, diverY: diverY(), hurt, turn, reducedMotion: kit.reducedMotion, time: clock });
+    drawOverlay(hud.canvas, hud.layout(), { popups, camera, yaw: camYaw, run, diverY: diverY(), hurt, turn, reducedMotion: kit.reducedMotion, time: clock });
   };
 
   const finish = (ending: Ending): void => {
     const lost = run.lost === 1 ? 'one seahorse' : `${run.lost} seahorses`;
     const words = new Map<Ending, { title: string; reason: string }>([
-      ['won', { title: 'Home before the tide', reason: run.lost === 0 ? 'Three full pens, and the moray went hungry.' : `Three full pens with ${minutes(run.tide)} of slack water left. The moray took ${lost}.` }],
+      ['won', { title: 'Home before the tide', reason: run.lost === 0 ? 'Three full pens, and not one seahorse lost.' : `Three full pens with ${minutes(run.tide)} of slack water left. You lost ${lost}.` }],
       ['tide', { title: 'The tide turned', reason: `The current swept the basin with ${run.flock.penned} of ${GOAL} seahorses penned.` }],
-      ['eel', { title: 'The moray had you', reason: 'One bite too many. Keep your distance when it rears back, or flash first.' }],
+      ['eel', { title: 'The reef had you', reason: 'Too many bites and stings. Flash the moray when it rears, and kick jellies aside.' }],
       ['few', { title: 'Too few left', reason: `The moray took ${lost}, and what is left cannot fill three pens.` }],
     ]);
     const said = words.get(ending);
@@ -247,8 +315,9 @@ function setup(kit: Kit): Game {
         { label: 'Time', value: minutes(run.time) },
         { label: 'Seahorses penned', value: `${run.flock.penned} of ${GOAL}` },
         { label: 'Pens filled', value: `${run.full} of ${PENS.length}` },
-        { label: 'Lost to the moray', value: String(run.lost) },
-        { label: 'Pulled from its jaws', value: String(run.rescued) },
+        { label: 'Lost to the morays', value: String(run.lost) },
+        { label: 'Pulled from their jaws', value: String(run.rescued) },
+        { label: 'Lanterns planted', value: String(run.planted) },
       ],
     });
   };
@@ -276,17 +345,19 @@ function setup(kit: Kit): Game {
     camera,
     render,
     start(options: RunOptions) {
-      run.start(options.water === 'spring');
+      run.start(options.water ?? '');
       playing = true;
-      toldFlash = false;
+      popups = [];
+      goalShown = '';
+      slow = 0; rush = 0;
+      coach.start();
       camYaw = Math.PI;
       camPitch = PITCH;
       shake = 0; hurt = 0; flash = 0; flashAge = 1; turn = 0; callShown = 0;
       lastHeading = run.heading;
       particles.clear();
-      moray.reset(run.eel);
+      run.eels.forEach((eel, i) => morays[i].reset(eel));
       placeCamera(0, true);
-      hinted = 0;
     },
     update(dt: number, input: InputState) {
       if (run.ending !== 'playing') return;
@@ -294,23 +365,25 @@ function setup(kit: Kit): Game {
       camPitch = Math.max(0.72, Math.min(1.38, camPitch - input.look.y));
       const s = Math.sin(camYaw);
       const c = Math.cos(camYaw);
-      run.step(dt, {
+      slow = Math.max(0, slow - dt);
+      run.step(slow > 0 ? dt * 0.25 : dt, {
         x: s * input.move.y - c * input.move.x,
         z: c * input.move.y + s * input.move.x,
         aim: camYaw,
         call: input.held('primary'),
         kick: input.pressed('dash'),
         flash: input.pressed('secondary'),
+        plant: input.pressed('use'),
       });
-      hints(input);
       for (const e of run.events) show(e, input);
       run.events.length = 0;
+      coach.step(dt, run, input);
 
       placeCamera(dt, false);
       animate(dt);
-      const eel = run.eel;
-      const danger = eel.out && eel.state !== 'flee' ? Math.max(0, 1 - Math.hypot(eel.x - run.x, eel.z - run.z) / 24) : 0;
-      sound.update(dt, { warmth: run.progress, speed: Math.min(1, run.speed / SWIM_SPEED), calling: run.calling, danger, turn });
+      const danger = Math.max(...run.eels.map((eel) => (eel.out && eel.state !== 'flee' ? 1 - Math.hypot(eel.x - run.x, eel.z - run.z) / 24 : 0)), 0);
+      const prise = Math.max(...run.clams.all.map((c) => c.prise));
+      sound.update(dt, { warmth: run.progress, speed: Math.min(1, run.speed / SWIM_SPEED), calling: run.calling, danger, turn, act: run.act, surge: run.surge.power, prise });
       readouts();
       if (run.ending !== 'playing') { playing = false; finish(run.ending); }
     },
@@ -323,11 +396,13 @@ function setup(kit: Kit): Game {
       run.calling = false;
       run.kicking = 0;
       run.safe = 0;
+      run.surge.power = Math.max(0, run.surge.power - dt);
       run.drift(clock);
-      run.flock.step(dt, clock, { x: run.x, z: run.z, speed: 0, calling: false }, { x: 0, z: 0, fearsome: false }, run.current, () => undefined);
+      run.bloom.step(dt, clock, run, run.current, run.lanterns.all);
+      run.flock.step(dt, clock, { x: run.x, z: run.z, speed: 0, calling: false }, [], run.current, run.lanterns.all, () => undefined);
       placeCamera(dt, false);
       animate(dt);
-      sound.update(dt, { warmth: run.progress, speed: 0, calling: false, danger: 0, turn: 0 });
+      sound.update(dt, { warmth: run.progress, speed: 0, calling: false, danger: 0, turn: 0, act: 0, surge: 0, prise: 0 });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -335,24 +410,14 @@ function setup(kit: Kit): Game {
         score: Math.max(0, Math.floor(run.score)),
         progress: run.progress,
         health: run.health,
-        stats: { swimSpeed: SWIM_SPEED, kickSpeed: KICK_SPEED, callRange: CALL_RANGE, callHolds: CALL_HOLDS, flashRange: FLASH_RANGE, bitesToFall: 4, penSize: PEN_SIZE, breath: Math.round(run.breath * 100) / 100, lamp: Math.round(run.lamp * 100) / 100, lost: run.lost, tide: Math.max(0, Math.round(run.tide)) },
+        stats: {
+          swimSpeed: SWIM_SPEED, kickSpeed: KICK_SPEED, callRange: CALL_RANGE, callHolds: CALL_HOLDS, flashRange: FLASH_RANGE, bitesToFall: 4,
+          penSize: PEN_SIZE, lanternGuard: LANTERN_GUARD, lanternLife: LANTERN_LIFE, lanterns: run.pearls,
+          act: run.act + 1, jellies: run.bloom.count, surge: Math.round(run.surge.power * 100) / 100,
+          breath: Math.round(run.breath * 100) / 100, lamp: Math.round(run.lamp * 100) / 100, lost: run.lost, tide: Math.max(0, Math.round(run.tide)),
+        },
       };
     },
-  };
-
-  // The first lessons, one at a time, each when it is needed.
-  let hinted = 0;
-  const hints = (input: InputState): void => {
-    if (hinted === 0 && run.time > 0.4) {
-      hinted = 1;
-      kit.hud.say('Seahorses are sheltering in the kelp. Swim up to a glow.', 6);
-    } else if (hinted === 1 && run.flock.horses.some((h) => h.state === 'free' && Math.hypot(h.x - run.x, h.z - run.z) < CALL_RANGE - 3)) {
-      hinted = 2;
-      kit.hud.say(`${word(input, 'Hold Call', 'Hold the left mouse button or F', 'Hold the right trigger')} and up to ${CALL_HOLDS} will follow you. Swim at the rest to drive them.`, 7);
-    } else if (hinted === 2 && run.flock.following >= 3) {
-      hinted = 3;
-      kit.hud.say('Lead them through the lit gate of a pen. The arrow points to the nearest one.', 6);
-    }
   };
 
   camYaw = Math.PI - 0.5;
@@ -364,11 +429,11 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Kelp Shepherd',
   tagline: 'Bring them in before the tide turns',
-  briefing: 'You are the diver with the lamp. Call glowing seahorses out of the kelp and lead them into three pens before slack water ends. A moray eel hunts any that stray.',
+  briefing: 'You are the diver with the lamp. Call glowing seahorses out of the kelp and lead them into three pens before slack water ends. A moray eel hunts any that stray, and jellies drift in as the water wakes.',
   theme: { accent: '#ffb84d', ink: '#eafaf4', surface: '#04181f' },
-  actions: { primary: 'Call', secondary: 'Flash', dash: 'Kick' },
+  actions: { primary: 'Call', secondary: 'Flash', dash: 'Kick', use: 'Plant' },
   options: [
-    { id: 'water', label: 'Tide', choices: [{ id: 'neap', label: 'Gentle' }, { id: 'spring', label: 'Strong' }] },
+    { id: 'water', label: 'Tide', choices: [{ id: 'neap', label: 'Gentle' }, { id: 'spring', label: 'Strong' }, { id: 'wild', label: 'Wild' }] },
   ],
   setup,
 };

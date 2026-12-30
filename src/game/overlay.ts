@@ -1,14 +1,23 @@
 // What is drawn over the view on the kit's HUD canvas: a round chart of the
 // basin that turns with the camera, a count over each pen, a warning on the
-// seahorse the moray wants, two pointers around the diver, and the edges of
-// the screen. Everything is placed from the kit's layout, so it keeps clear of
+// seahorse a moray wants, pointers and a row of followers around the diver,
+// words that rise from what just happened, arrows for a surge, and the edges
+// of the screen. Everything is placed from the kit's layout, so it keeps clear of
 // the kit's own pieces on a wide view and on a phone, upright or on its side.
 import * as THREE from 'three';
 import type { HudLayout } from '../platform/kit/types';
+import type { Eel } from './eel';
+import { CALL_HOLDS } from './flock';
+import { LANTERN_GUARD } from './lanterns';
 import type { Run } from './run';
 import { KELP, PENS, PEN_SIZE, REACH } from './map';
 
+/** A few words that rise from a place and fade. */
+export interface Popup { x: number; y: number; z: number; text: string; tone: 'good' | 'bad'; age: number }
+export const POPUP_LIFE = 1.5;
+
 export interface OverlayState {
+  popups: readonly Popup[];
   camera: THREE.PerspectiveCamera;
   /** The way the camera faces, as atan2(x, z). */
   yaw: number;
@@ -25,6 +34,8 @@ const FACE = 'system-ui, -apple-system, Segoe UI, sans-serif';
 const INK = 'rgba(234, 250, 244, 0.96)';
 const PANEL = 'rgba(3, 22, 29, 0.72)';
 const ALARM = '#ff6b5e';
+const JELLY = '#c9a4ff';
+const PEARL = '#fff3dc';
 const css = PENS.map((p) => `#${p.color.toString(16).padStart(6, '0')}`);
 const spot = new THREE.Vector3();
 
@@ -116,10 +127,38 @@ function drawChart(ctx: CanvasRenderingContext2D, chart: Chart, s: OverlayState)
     ctx.fill();
     ctx.restore();
   };
-  if (run.eel.out) {
+  for (const l of run.lanterns.all) {
+    if (l.left <= 0) continue;
+    ctx.strokeStyle = '#ffd795';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(px(l.x, l.z), py(l.x, l.z), LANTERN_GUARD * scale, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Pearls are diamonds. Jellies are open squares, so neither rests on colour alone.
+  for (const m of run.clams.all) {
+    if (!m.pearl) continue;
+    const cx = px(m.x, m.z);
+    const cy = py(m.x, m.z);
+    const k = Math.max(3.4, r * 0.062);
+    ctx.fillStyle = PEARL;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - k); ctx.lineTo(cx + k, cy); ctx.lineTo(cx, cy + k); ctx.lineTo(cx - k, cy);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.strokeStyle = JELLY;
+  ctx.lineWidth = 1.5;
+  for (const j of run.bloom.jellies) {
+    if (!j.here) continue;
+    const k = Math.max(2, r * 0.036);
+    ctx.strokeRect(px(j.x, j.z) - k, py(j.x, j.z) - k, k * 2, k * 2);
+  }
+  for (const eel of run.eels) {
+    if (!eel.out) continue;
     const k = r * 0.075 * (s.reducedMotion ? 1 : 1 + Math.sin(s.time * 8) * 0.15);
-    const ex = px(run.eel.x, run.eel.z);
-    const ey = py(run.eel.x, run.eel.z);
+    const ex = px(eel.x, eel.z);
+    const ey = py(eel.x, eel.z);
     // The moray is a cross as well as red, so it does not rest on colour alone.
     ctx.strokeStyle = ALARM;
     ctx.lineWidth = Math.max(2, r * 0.05);
@@ -177,8 +216,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
     ctx.fillText(words, spot.x + 7, spot.y + 0.5);
   });
 
-  // The seahorse the moray is after, or has.
-  const eel = run.eel;
+  // The seahorse a moray is after, or has.
+  const mark = (eel: Eel): void => {
   const prey = run.flock.horses[eel.state === 'carry' ? eel.held : eel.target];
   if (prey && eel.out && (eel.hunting || eel.state === 'carry') && project(prey.x, 2, prey.z) && clear(spot.x, spot.y - 20, 18, 34)) {
     const near = eel.state !== 'seek';
@@ -199,6 +238,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
       ctx.fillText('!', spot.x, spot.y - 33);
     }
   }
+  };
+  for (const eel of run.eels) mark(eel);
 
   // Pointers around the diver: to the nearest open pen while leading, and to the moray while it hunts.
   if (project(run.x, s.diverY, run.z)) {
@@ -236,8 +277,80 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
       });
       if (to >= 0 && best > 9) point(PENS[to].x, PENS[to].z, css[to], 13);
     }
-    if (eel.out && (eel.hunting || eel.state === 'carry') && Math.hypot(eel.x - run.x, eel.z - run.z) > 7) point(eel.x, eel.z, ALARM, 11);
+    for (const eel of run.eels) if (eel.out && (eel.hunting || eel.state === 'carry') && Math.hypot(eel.x - run.x, eel.z - run.z) > 7) point(eel.x, eel.z, ALARM, 11);
+
+    // Who is following: a place for each seahorse the call can hold.
+    if (run.calling || run.flock.following > 0) {
+      const from = -(CALL_HOLDS - 1) / 2;
+      const y = cy + Math.min(w, h) * 0.13;
+      ctx.fillStyle = PANEL;
+      ctx.beginPath();
+      ctx.roundRect(cx - CALL_HOLDS * 7 - 3, y - 9, CALL_HOLDS * 14 + 6, 18, 9);
+      ctx.fill();
+      for (let i = 0; i < CALL_HOLDS; i += 1) {
+        ctx.beginPath();
+        ctx.arc(cx + (from + i) * 14, y, 4, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffe9b0';
+        ctx.strokeStyle = 'rgba(234, 250, 244, 0.5)';
+        ctx.lineWidth = 1.2;
+        if (i < run.flock.following) ctx.fill(); else ctx.stroke();
+      }
+    }
+
+    // Prising a pearl: a ring that closes round the clam.
+    for (const m of run.clams.all) {
+      if (m.prise <= 0 || !project(m.x, 1.4, m.z)) continue;
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = 'rgba(234, 250, 244, 0.25)';
+      ctx.beginPath(); ctx.arc(spot.x, spot.y, 34, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = m.shudder ? ALARM : PEARL;
+      ctx.beginPath(); ctx.arc(spot.x, spot.y, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * m.prise); ctx.stroke();
+    }
+
+    // A surge: three arrows beside the diver, pointing the way the water runs.
+    if (run.surge.phase !== 'calm') {
+      const right = -run.surge.x * Math.cos(s.yaw) + run.surge.z * Math.sin(s.yaw);
+      const ahead = run.surge.x * Math.sin(s.yaw) + run.surge.z * Math.cos(s.yaw);
+      const a = Math.atan2(-ahead, right);
+      const far = Math.min(w, h) * 0.13 + 44;
+      const running = run.surge.phase === 'run';
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(a);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < 3; i += 1) {
+        const step = s.reducedMotion ? 0 : (s.time * (running ? 2.4 : 1.1)) % 1;
+        const x = far + (i + step) * 15 - 15;
+        ctx.globalAlpha = (running ? 1 : 0.75) * (s.reducedMotion ? 1 : Math.sin(Math.PI * Math.min(1, (i + step) / 3)));
+        for (const [colour, width] of [['rgba(2, 16, 22, 0.8)', 8], ['#a9f1ff', 4]] as Array<[string, number]>) {
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = width;
+          ctx.beginPath();
+          ctx.moveTo(x - 7, -13); ctx.lineTo(x + 4, 0); ctx.lineTo(x - 7, 13);
+          ctx.stroke();
+        }
+      }
+      ctx.restore();
+    }
   }
+
+  // Words that rise from what just happened.
+  ctx.textAlign = 'center';
+  ctx.lineJoin = 'round';
+  for (const p of s.popups) {
+    const t = p.age / POPUP_LIFE;
+    if (!project(p.x, p.y + (s.reducedMotion ? 1 : t * 2.4), p.z)) continue;
+    const half = ctx.measureText(p.text).width / 2 + 4;
+    if (!clear(spot.x, spot.y, half, 10)) continue;
+    ctx.globalAlpha = Math.min(1, (1 - t) * 3);
+    ctx.strokeStyle = 'rgba(2, 16, 22, 0.9)';
+    ctx.lineWidth = 5;
+    ctx.strokeText(p.text, spot.x, spot.y);
+    ctx.fillStyle = p.tone === 'good' ? '#ffe9b0' : '#ffb3ab';
+    ctx.fillText(p.text, spot.x, spot.y);
+  }
+  ctx.globalAlpha = 1;
 
   drawChart(ctx, chart, s);
 }

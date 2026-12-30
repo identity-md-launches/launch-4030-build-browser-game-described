@@ -4,7 +4,7 @@
 // volume and pause just work.
 import type { Kit } from '../platform/kit/types';
 
-export type SoundName = 'kick' | 'flash' | 'dim' | 'winded' | 'full' | 'growl' | 'strike' | 'caught' | 'swallowed' | 'bite' | 'rescue' | 'repel' | 'ready' | 'tide' | 'shoal' | 'win' | 'lose';
+export type SoundName = 'kick' | 'flash' | 'dim' | 'winded' | 'full' | 'growl' | 'strike' | 'caught' | 'swallowed' | 'bite' | 'rescue' | 'repel' | 'ready' | 'tide' | 'shoal' | 'win' | 'lose' | 'sting' | 'startle' | 'shove' | 'clam' | 'pearl' | 'pinch' | 'lantern' | 'lanternOut' | 'surgeWarn' | 'surge' | 'act' | 'mate';
 
 export interface SoundState {
   /** 0 to 1: how much of the flock is penned. */
@@ -16,6 +16,12 @@ export interface SoundState {
   danger: number;
   /** 0 to 1: how near the tide is to turning. */
   turn: number;
+  /** 0 slack water, 1 the bloom, 2 the turn: the music gains a pulse, then a faster one. */
+  act: number;
+  /** 0 to 1: how hard the water is surging. */
+  surge: number;
+  /** 0 to 1: how far a pearl has been worked loose. */
+  prise: number;
 }
 
 export interface Sound {
@@ -29,6 +35,8 @@ const ROOT = 130.81;
 const note = (n: number): number => ROOT * Math.pow(2, n / 12);
 const CHORDS: number[][] = [[-12, -5, 2, 4], [-15, -8, 0, 7], [-17, -5, -1, 4], [-10, -3, 2, 5]];
 const SCALE = [0, 2, 4, 7, 9];
+/** Which voice of the chord each beat of the pulse plays. */
+const PULSE = [0, 2, 1, 3, 0, 3, 2, 1];
 
 export function createSound(kit: Kit): Sound {
   const { ctx, out } = kit.audio;
@@ -185,13 +193,16 @@ export function createSound(kit: Kit): Sound {
   let chordIn = 9;
   let bubbleIn = 3;
   let beatIn = 0;
+  let pulseIn = 0;
+  let pulse = 0;
+  let tickIn = 0;
   return {
     update(dt, state) {
       clock += dt;
       const t = ctx.currentTime;
       deep.gain.gain.setTargetAtTime(0.3 + Math.sin(clock * 0.23) * 0.07 + state.turn * 0.25, t, 0.4);
-      wash.gain.gain.setTargetAtTime(0.045 + Math.sin(clock * 0.37) * 0.02 + state.turn * 0.12, t, 0.4);
-      wash.filter.frequency.setTargetAtTime(400 + Math.sin(clock * 0.19) * 140 + state.turn * 380, t, 0.5);
+      wash.gain.gain.setTargetAtTime(0.045 + Math.sin(clock * 0.37) * 0.02 + state.turn * 0.12 + state.surge * 0.4, t, state.surge > 0.2 ? 0.15 : 0.4);
+      wash.filter.frequency.setTargetAtTime(400 + Math.sin(clock * 0.19) * 140 + state.turn * 380 + state.surge * 700, t, 0.4);
       swim.gain.gain.setTargetAtTime(state.speed * 0.055 * (0.7 + 0.3 * Math.sin(clock * 9)), t, 0.08);
       callGain.gain.setTargetAtTime(state.calling ? 0.13 : 0, t, state.calling ? 0.06 : 0.16);
       dreadGain.gain.setTargetAtTime(state.danger * 0.17, t, 0.25);
@@ -205,6 +216,18 @@ export function createSound(kit: Kit): Sound {
         if (state.warmth > 0.1) bell(CHORDS[chord][3] + 12, 0.02, 1.4);
         if (state.warmth > 0.4) bell(CHORDS[chord][2] + 24, 0.014, 2.9);
       }
+      // From the bloom on, a plucked pulse under the chords. It quickens at the turn.
+      pulseIn -= dt;
+      if (state.act > 0 && pulseIn <= 0) {
+        pulseIn = state.act > 1 ? 0.27 : 0.42;
+        const n = CHORDS[chord][PULSE[pulse % PULSE.length]] + (pulse % 8 > 5 ? 12 : 0);
+        tone('triangle', note(n), note(n), 0.3, (pulse % 4 === 0 ? 0.075 : 0.04) * (0.7 + state.danger * 0.6), 0, 0.006, 0.35);
+        if (state.act > 1 && pulse % 4 === 2) burst('highpass', 5200, 4200, 0.7, 0.05, 0.022);
+        pulse += 1;
+      }
+      // The pearl creaks as it comes loose.
+      tickIn -= dt;
+      if (state.prise > 0 && tickIn <= 0) { tickIn = 0.11; tone('square', 260 + state.prise * 420, 240 + state.prise * 420, 0.05, 0.03, 0, 0.004, 0.2); }
       bubbleIn -= dt;
       if (bubbleIn <= 0) { bubbleIn = 2.4 + Math.random() * 3; bubbles(3 + Math.floor(Math.random() * 4), 0.022); }
       // As the tide is about to turn, a heartbeat that quickens.
@@ -237,6 +260,18 @@ export function createSound(kit: Kit): Sound {
         case 'ready': bell(24, 0.04); break;
         case 'tide': tone('triangle', note(-5), note(-6), 2.2, 0.17, 0, 0.3); tone('triangle', note(1), note(0), 2.2, 0.1, 0, 0.3); break;
         case 'shoal': [16, 14, 19, 21].forEach((n, i) => bell(n + 12, 0.035, i * 0.14)); break;
+        case 'sting': burst('highpass', 2600, 7000, 0.8, 0.22, 0.3); tone('square', 940, 180, 0.24, 0.08); tone('sine', 1900, 1300, 0.4, 0.06, 0.03); break;
+        case 'startle': tone('sine', 1150, 1750, 0.09, 0.06); tone('sine', 1350, 2050, 0.09, 0.05, 0.07); break;
+        case 'shove': tone('sine', 240, 520, 0.22, 0.14); tone('sine', 360, 170, 0.3, 0.09, 0.08); break;
+        case 'clam': tone('triangle', 96, 150, 0.4, 0.13, 0, 0.05); bubbles(5, 0.03); bell(19, 0.03, 0.2); break;
+        case 'pearl': [12, 16, 19, 24, 28].forEach((n, i) => bell(n + 5, 0.08, i * 0.06)); burst('highpass', 4000, 8000, 0.5, 0.3, 0.05); break;
+        case 'pinch': burst('lowpass', 2200, 240, 1, 0.16, 0.55); tone('square', 190, 60, 0.2, 0.12); break;
+        case 'lantern': tone('sine', 90, 60, 0.3, 0.3); burst('bandpass', 900, 2600, 0.7, 0.5, 0.12); [0, 7, 12].forEach((n, i) => bell(n + 5, 0.08, 0.08 + i * 0.1)); break;
+        case 'lanternOut': tone('triangle', note(12), note(5), 0.7, 0.09, 0, 0.02); burst('lowpass', 1400, 300, 0.6, 0.4, 0.07); break;
+        case 'surgeWarn': tone('sawtooth', 58, 87, 1.6, 0.11, 0, 0.5); burst('bandpass', 200, 620, 0.9, 2.2, 0.16); break;
+        case 'surge': burst('bandpass', 420, 1100, 0.5, 1.6, 0.5); tone('sine', 62, 34, 1.2, 0.34, 0, 0.05); break;
+        case 'act': tone('triangle', note(-12), note(-12), 2.6, 0.17, 0, 0.12); tone('triangle', note(-5), note(-5), 2.6, 0.12, 0.25, 0.12); bell(15, 0.06, 0.5); bell(14, 0.05, 0.95); break;
+        case 'mate': tone('sawtooth', 58, 92, 0.9, 0.14, 0, 0.14); tone('sawtooth', 84, 130, 0.9, 0.1, 0.5, 0.14); break;
         case 'win': [0, 4, 7, 11, 12, 16, 19, 24].forEach((n, i) => bell(n + 12, 0.1, i * 0.14)); tone('triangle', note(-12), note(-12), 4, 0.15, 0, 0.2); break;
         default: [7, 3, 0, -5].forEach((n, i) => tone('triangle', note(n), note(n - 1), 1.3, 0.12, i * 0.34, 0.04)); break;
       }

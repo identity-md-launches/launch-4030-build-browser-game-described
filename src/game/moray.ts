@@ -107,6 +107,9 @@ export function buildMoray(kit: Kit, scene: THREE.Scene): Moray {
   const along = v(0, 0, 0);
   const across = v(0, 0, 0);
   let gape = 0;
+  /** Frames for which it is drawn in its hole, so its shaders are ready before it comes out. */
+  let warm = 3;
+  head.traverse((o) => { o.frustumCulled = false; });
   const pathAt = (d: number, out: THREE.Vector3): THREE.Vector3 => {
     const first = now.distanceTo(trail[0]);
     if (d <= first) return out.copy(now).lerp(trail[0], first > 0.0001 ? d / first : 0);
@@ -166,7 +169,8 @@ export function buildMoray(kit: Kit, scene: THREE.Scene): Moray {
       jaw.rotation.x = gape;
       head.rotation.x = -gape * 0.4;
       eyeMaterial.emissiveIntensity = eel.state === 'rear' || eel.state === 'strike' ? 4.5 : 1.4;
-      body.visible = Math.hypot(eel.x, eel.z) < 62 && eel.state !== 'rest';
+      warm -= 1;
+      body.visible = warm > 0 || (Math.hypot(eel.x, eel.z) < 62 && eel.state !== 'rest');
       head.visible = body.visible;
     },
   };
