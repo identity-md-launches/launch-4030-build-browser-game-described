@@ -43,7 +43,12 @@ interface Chart { x: number; y: number; r: number }
 
 export function clearOverlay(canvas: HTMLCanvasElement): void {
   const ctx = canvas.getContext('2d');
-  if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height);
+  if (!ctx) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  // Chromium goes on showing the last picture after a frame that only clears, so the chart stayed up
+  // behind the end screen. One dot too faint to see makes the empty frame count.
+  ctx.fillStyle = 'rgba(0, 0, 0, 0.01)';
+  ctx.fillRect(0, 0, 1, 1);
 }
 
 /** The chart's place: the top right corner of what the kit leaves free. */
@@ -197,20 +202,25 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
     x - halfWide > free.left + 6 && x + halfWide < free.right - 6 && y - halfTall > free.top + 6 && y + halfTall < free.bottom - 6
     && !(x + halfWide > chart.x - chart.r - 6 && y - halfTall < chart.y + chart.r + 6);
 
+  /** Words already on the view. What rises later steps over them. */
+  const taken: { x: number; y: number; half: number }[] = [];
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.font = `700 14px ${FACE}`;
   PENS.forEach((pen, i) => {
-    if (!project(pen.x, 5, pen.z) || !clear(spot.x, spot.y, 34, 14)) return;
     const held = run.flock.inPen[i];
     const words = held >= PEN_SIZE ? 'Full' : `${held} of ${PEN_SIZE}`;
+    // Half of the words, their dot, the gap between and the ends of the pill.
+    const half = (ctx.measureText(words).width + 14 + 24) / 2;
+    if (!project(pen.x, 5, pen.z) || !clear(spot.x, spot.y, half, 14)) return;
+    taken.push({ x: spot.x, y: spot.y, half });
     ctx.fillStyle = PANEL;
     ctx.beginPath();
-    ctx.roundRect(spot.x - 34, spot.y - 13, 68, 26, 13);
+    ctx.roundRect(spot.x - half, spot.y - 13, half * 2, 26, 13);
     ctx.fill();
     ctx.fillStyle = css[i];
     ctx.beginPath();
-    ctx.arc(spot.x - 22, spot.y, 4, 0, Math.PI * 2);
+    ctx.arc(spot.x - half + 16, spot.y, 4, 0, Math.PI * 2);
     ctx.fill();
     ctx.fillStyle = INK;
     ctx.fillText(words, spot.x + 7, spot.y + 0.5);
@@ -245,13 +255,19 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
   if (project(run.x, s.diverY, run.z)) {
     const cx = spot.x;
     const cy = spot.y;
+    /** How far out along `a` a mark may sit: as far as wanted, or as near as keeps it in the free room. 0: there is no room. */
+    const reach = (a: number, wanted: number, half: number): number => {
+      for (let d = wanted; d > 24; d -= 5) if (clear(cx + Math.cos(a) * d, cy + Math.sin(a) * d, half, half)) return d;
+      return 0;
+    };
     const point = (x: number, z: number, color: string, size: number): void => {
       const dx = x - run.x;
       const dz = z - run.z;
       const right = -dx * Math.cos(s.yaw) + dz * Math.sin(s.yaw);
       const ahead = dx * Math.sin(s.yaw) + dz * Math.cos(s.yaw);
       const a = Math.atan2(-ahead * 0.84, right);
-      const r = Math.min(w, h) * 0.13 + 14;
+      const r = reach(a, Math.min(w, h) * 0.13 + 14, size + 2);
+      if (r === 0) return;
       ctx.save();
       ctx.translate(cx + Math.cos(a) * r, cy + Math.sin(a) * r);
       ctx.rotate(a);
@@ -282,7 +298,8 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
     // Who is following: a place for each seahorse the call can hold.
     if (run.calling || run.flock.following > 0) {
       const from = -(CALL_HOLDS - 1) / 2;
-      const y = cy + Math.min(w, h) * 0.13;
+      const below = cy + Math.min(w, h) * 0.13;
+      const y = clear(cx, below, 40, 10) ? below : cy - Math.min(w, h) * 0.13;
       ctx.fillStyle = PANEL;
       ctx.beginPath();
       ctx.roundRect(cx - CALL_HOLDS * 7 - 3, y - 9, CALL_HOLDS * 14 + 6, 18, 9);
@@ -299,7 +316,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
 
     // Prising a pearl: a ring that closes round the clam.
     for (const m of run.clams.all) {
-      if (m.prise <= 0 || !project(m.x, 1.4, m.z)) continue;
+      if (m.prise <= 0 || !project(m.x, 1.4, m.z) || !clear(spot.x, spot.y, 36, 36)) continue;
       ctx.lineWidth = 4;
       ctx.strokeStyle = 'rgba(234, 250, 244, 0.25)';
       ctx.beginPath(); ctx.arc(spot.x, spot.y, 34, 0, Math.PI * 2); ctx.stroke();
@@ -312,7 +329,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
       const right = -run.surge.x * Math.cos(s.yaw) + run.surge.z * Math.sin(s.yaw);
       const ahead = run.surge.x * Math.sin(s.yaw) + run.surge.z * Math.cos(s.yaw);
       const a = Math.atan2(-ahead, right);
-      const far = Math.min(w, h) * 0.13 + 44;
+      const far = Math.max(40, reach(a, Math.min(w, h) * 0.13 + 44 + 34, 16) - 34);
       const running = run.surge.phase === 'run';
       ctx.save();
       ctx.translate(cx, cy);
@@ -342,7 +359,9 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, s: Ove
     const t = p.age / POPUP_LIFE;
     if (!project(p.x, p.y + (s.reducedMotion ? 1 : t * 2.4), p.z)) continue;
     const half = ctx.measureText(p.text).width / 2 + 4;
+    for (let tries = 0; tries < 6 && taken.some((o) => Math.abs(o.y - spot.y) < 22 && Math.abs(o.x - spot.x) < o.half + half); tries += 1) spot.y -= 11;
     if (!clear(spot.x, spot.y, half, 10)) continue;
+    taken.push({ x: spot.x, y: spot.y, half });
     ctx.globalAlpha = Math.min(1, (1 - t) * 3);
     ctx.strokeStyle = 'rgba(2, 16, 22, 0.9)';
     ctx.lineWidth = 5;

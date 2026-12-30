@@ -107,8 +107,8 @@ export function sandSurface(kit: Kit): Surface {
     const crest = Math.pow(ripple, 1.6);
     const grit = rand() > 0.994 ? 0.3 : 0;
     const faint = Math.min(1, Math.max(0, drift[i] * 2.6 - 0.75));
-    const shade = 0.68 + crest * 0.1 * faint + (drift[i] - 0.5) * 0.34 + (grain[i] - 0.5) * 0.25 + grit;
-    return [Math.min(1, shade * 0.98), Math.min(1, shade * 0.93), Math.min(1, shade * 0.82), Math.min(1, crest * 0.6 * faint + grain[i] * 0.4)];
+    const shade = 0.62 + crest * 0.26 * faint + (drift[i] - 0.5) * 0.34 + (grain[i] - 0.5) * 0.25 + grit;
+    return [Math.min(1, shade * 0.98), Math.min(1, shade * 0.93), Math.min(1, shade * 0.82), Math.min(1, crest * 0.75 * faint + grain[i] * 0.25)];
   });
 }
 
@@ -120,12 +120,12 @@ export function rockSurface(kit: Kit): Surface {
   const pits = fbmField(size, 32, 3, 97);
   return paint(kit, size, (_x, _y, i) => {
     const ridge = 1 - Math.abs(body[i] - 0.5) * 2;
-    const hole = Math.max(0, 0.42 - pits[i]) * 2.4;
-    const shade = Math.max(0.08, 0.2 + body[i] * 0.6 + ridge * 0.16 - hole);
+    const hole = Math.max(0, 0.4 - pits[i]) * 1.1;
+    const shade = Math.max(0.12, 0.1 + body[i] * 0.72 + ridge * 0.1 + (pits[i] - 0.5) * 0.3 - hole);
     let r = shade * 0.72; let g = shade * 0.78; let b = shade * 0.8;
-    const c = Math.min(1, Math.max(0, (crust[i] - 0.55) * 9));
+    const c = Math.min(1, Math.max(0, (crust[i] - 0.54) * 5)) * 0.62;
     r += (shade * 1.0 - r) * c; g += (shade * 0.5 - g) * c; b += (shade * 0.66 - b) * c;
-    const algae = Math.min(1, Math.max(0, (0.4 - crust[i]) * 8)) * 0.7;
+    const algae = Math.min(1, Math.max(0, (0.46 - crust[i]) * 5)) * 0.8;
     r += (shade * 0.42 - r) * algae; g += (shade * 0.66 - g) * algae; b += (shade * 0.4 - b) * algae;
     return [Math.min(1, r), Math.min(1, g), Math.min(1, b), Math.min(1, Math.max(0, body[i] * 0.8 + ridge * 0.2 - hole * 0.6))];
   });
@@ -165,8 +165,21 @@ export function coralSurface(kit: Kit): Surface {
       }
     }
     const cup = near < 0.2 ? 0.25 : Math.max(0, 1 - near * 1.1);
-    const shade = 0.55 + cup * 0.4 + (tone[i] - 0.5) * 0.5;
+    const shade = 0.42 + cup * 0.56 + (tone[i] - 0.5) * 0.5;
     return [Math.min(1, shade), Math.min(1, shade), Math.min(1, shade), Math.min(1, cup)];
+  });
+}
+
+/** Brain coral: winding ridges with dark valleys between them. */
+export function mazeSurface(kit: Kit): Surface {
+  const size = 256;
+  const a = fbmField(size, 4, 3, 311);
+  const b = fbmField(size, 5, 3, 331);
+  return paint(kit, size, (x, y, i) => {
+    const wind = Math.sin((a[i] - 0.5) * 62 + Math.sin((x / size) * Math.PI * 2) * 1.2) * 0.5 + Math.sin((b[i] - 0.5) * 58 + Math.sin((y / size) * Math.PI * 2) * 1.2) * 0.5;
+    const ridge = Math.min(1, Math.max(0, 0.5 + wind * 1.5));
+    const shade = 0.34 + ridge * 0.6 + (b[i] - 0.5) * 0.2;
+    return [Math.min(1, shade), Math.min(1, shade * 0.97), Math.min(1, shade * 0.95), ridge];
   });
 }
 

@@ -6,6 +6,7 @@ import type { Kit } from '../platform/kit/types';
 import { LANTERN_GUARD, LANTERN_LIFE, type Lantern } from './lanterns';
 import { floorAt } from './map';
 import { join, part, sweep, v } from './shapes';
+import { rippleShape } from './rings';
 import { coralSurface, glowTexture } from './textures';
 import { underwater } from './water';
 
@@ -25,7 +26,7 @@ export function buildLamps(kit: Kit, scene: THREE.Scene, count: number): Lamps {
     }),
     ...[0, 1, 2, 3, 4].map((i) => part(new THREE.IcosahedronGeometry(0.24, 1).scale(1, 0.7, 1).translate(Math.sin(i * 1.26) * 0.28, 0.02, Math.cos(i * 1.26) * 0.28), 0xa8a2b0)),
   ]);
-  const ringShape = new THREE.RingGeometry(0.975, 1, 96).rotateX(-Math.PI / 2);
+  const ringShape = rippleShape(0.86);
   const poolShape = new THREE.CircleGeometry(LANTERN_GUARD * 1.15, 48).rotateX(-Math.PI / 2);
   const pearl = new THREE.SphereGeometry(0.26, 16, 12);
   const built = Array.from({ length: count }, () => {
@@ -40,7 +41,8 @@ export function buildLamps(kit: Kit, scene: THREE.Scene, count: number): Lamps {
     const poolMaterial = additive(glow, 0xffc97e);
     const pool = new THREE.Mesh(poolShape, poolMaterial);
     pool.position.y = 0.3;
-    const ringMaterial = additive(null, 0xffe0a8);
+    const ringMaterial = additive(null, 0xffc98a);
+    ringMaterial.vertexColors = true;
     const ring = new THREE.Mesh(ringShape, ringMaterial);
     ring.position.y = 0.5;
     group.add(post, gem, pool, ring);

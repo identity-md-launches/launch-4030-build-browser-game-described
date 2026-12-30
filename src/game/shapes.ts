@@ -2,7 +2,7 @@
 // thickness of its own at each point, and a way to paint and join parts so a
 // whole creature is one draw call.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 
 /** A tube through the points, `radii[i]` thick at point i, closed at both ends. */
 export function sweep(points: THREE.Vector3[], radii: number[], sides = 8, rings = 0, flatten = 1): THREE.BufferGeometry {
@@ -77,13 +77,16 @@ export function part(geometry: THREE.BufferGeometry, color: number, glow = 0): T
   return out;
 }
 
+/** Shares the corners that are the same, so each is worked out once and not once for every face. */
+export const weld = (g: THREE.BufferGeometry): THREE.BufferGeometry => mergeVertices(g, 1e-4);
+
 export function join(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  return mergeGeometries(parts) ?? new THREE.BufferGeometry();
+  return weld(mergeGeometries(parts) ?? new THREE.BufferGeometry());
 }
 
 export const v = (x: number, y: number, z: number): THREE.Vector3 => new THREE.Vector3(x, y, z);
 
-/** A boulder: a sphere pushed in and out by noise, textured from above. */
+/** A boulder: a sphere pushed in and out by noise. */
 export function boulder(seed: number, detail: number, rough: number, noise: (x: number, z: number) => number): THREE.BufferGeometry {
   const g = new THREE.IcosahedronGeometry(1, detail);
   const p = g.getAttribute('position');
@@ -93,7 +96,18 @@ export function boulder(seed: number, detail: number, rough: number, noise: (x: 
     const n = noise(x * 1.7 + seed * 7 + y * 1.1, z * 1.7 + y * 1.9 + seed) - 0.5 + (noise(x * 4.3 + y * 3 + seed, z * 4.3 - y * 2.7) - 0.5) * 0.4;
     const k = 1 + n * rough;
     p.setXYZ(i, x * k, y * k * 0.8, z * k);
-    uv.push(x * 0.55 + y * 0.25 + seed * 0.3, z * 0.55 + y * 0.35);
+  }
+  // Each face takes the texture from the side it looks to, so it is never stretched.
+  const a = new THREE.Vector3(); const b = new THREE.Vector3(); const c = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
+    const out = b.clone().sub(a).cross(c.clone().sub(a));
+    const ax = Math.abs(out.x); const ay = Math.abs(out.y) * 1.3; const az = Math.abs(out.z);
+    for (const at of [a, b, c]) {
+      if (ay >= ax && ay >= az) uv.push(at.x * 0.5 + seed * 0.3, at.z * 0.5);
+      else if (ax >= az) uv.push(at.z * 0.5, at.y * 0.5 + seed * 0.3);
+      else uv.push(at.x * 0.5, at.y * 0.5 + seed * 0.7);
+    }
   }
   g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
   // The sphere's corners are not shared: smooth them by where they are.

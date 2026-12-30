@@ -124,7 +124,7 @@ export function buildDiver(kit: Kit): Diver {
   const lampAt = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), lampMaterial);
   lampAt.position.set(-0.06, 0, 2.1);
   right.add(lampAt);
-  const light = new THREE.PointLight(0xffd9a0, 26, 18, 1.5);
+  const light = new THREE.PointLight(0xffc88a, 60, 24, 1.5);
   light.position.set(0, 0.5, 2.9);
   group.add(light);
 
@@ -151,8 +151,8 @@ export function buildDiver(kit: Kit): Diver {
       right.rotation.x += (lift - right.rotation.x) * Math.min(1, dt * 9);
       right.rotation.y = pose.calling ? Math.sin(pose.clock * 3) * 0.12 : 0;
       lampMaterial.emissiveIntensity = 0.35 + pose.lamp * 1.9 + pose.flash * 10 + (pose.calling ? 0.6 + Math.sin(pose.clock * 12) * 0.4 : 0);
-      light.intensity = 12 + pose.lamp * 16 + pose.flash * 320;
-      light.distance = 18 + pose.flash * 12;
+      light.intensity = 34 + pose.lamp * 34 + (pose.calling ? 14 + Math.sin(pose.clock * 6) * 5 : 0) + pose.flash * 420;
+      light.distance = 24 + pose.flash * 10;
       glassMaterial.emissiveIntensity = 0.5 + pose.hurt;
     },
   };

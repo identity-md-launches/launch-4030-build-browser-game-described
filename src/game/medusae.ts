@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import { MOST_JELLIES, type Jelly } from './jellies';
 import { floorAt } from './map';
-import { join, part, sweep, v } from './shapes';
+import { join, part, sweep, v, weld } from './shapes';
 import { coralSurface, glowTexture } from './textures';
 import { underwater } from './water';
 
@@ -90,7 +90,7 @@ export function buildMedusae(kit: Kit, scene: THREE.Scene): Medusae {
   };
   const trails = make(trailShape(), flesh, false);
   const hearts = make(heartShape(), flesh, false);
-  const bells = make(bellShape(), glass, true);
+  const bells = make(weld(bellShape()), glass, true);
   bells.renderOrder = 2;
 
   const glow = glowTexture(kit);

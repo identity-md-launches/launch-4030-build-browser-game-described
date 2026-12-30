@@ -3,19 +3,21 @@
 // repeats is instanced.
 import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
+import { paintGround, type Patch } from './ground';
 import { DENS, KELP, PENS, ROCKS, floorAt, noise } from './map';
-import { boulder, join, part, sweep, v } from './shapes';
-import { coralSurface, kelpSurface, makeRng, rockSurface, sandSurface, shaftTexture, type Surface } from './textures';
+import { boulder, join, part, sweep, v, weld } from './shapes';
+import { coralSurface, kelpSurface, makeRng, mazeSurface, rockSurface, sandSurface, shaftTexture, type Surface } from './textures';
 import { underwater, water } from './water';
 
 export interface Reef {
   rock: Surface;
   rockMaterial: THREE.MeshStandardMaterial;
   /** `turn` runs 0 to 1 as the tide is about to turn. */
-  update(dt: number, clock: number, focus: THREE.Vector3, turn: number): void;
+  update(dt: number, clock: number, focus: THREE.Vector3, turn: number, act: number): void;
 }
 
-const DEEP = new THREE.Color(0x06303d);
+/** The water in each act: slack, the bloom, the turn. */
+const DEEP = [new THREE.Color(0x05283a), new THREE.Color(0x0a2050), new THREE.Color(0x171b4c)];
 const TURNED = new THREE.Color(0x2b1836);
 
 /** The light every surface reflects: bright water above, dark sand below, one pale moon. */
@@ -52,6 +54,27 @@ function instances(scene: THREE.Scene, geometry: THREE.BufferGeometry, material:
   mesh.frustumCulled = false;
   scene.add(mesh);
   return mesh;
+}
+
+/** Side of a tile of scenery, in metres. */
+const TILE = 34;
+
+/** Scenery that stands still, in tiles, so what is out of view is not drawn. */
+function scatter(scene: THREE.Scene, geometry: THREE.BufferGeometry, material: THREE.Material, matrices: THREE.Matrix4[], colors: THREE.Color[], cast: boolean): void {
+  const shape = weld(geometry);
+  const tiles = new Map<string, number[]>();
+  matrices.forEach((m, i) => {
+    const key = `${Math.round(m.elements[12] / TILE)} ${Math.round(m.elements[14] / TILE)}`;
+    const tile = tiles.get(key);
+    if (tile) tile.push(i); else tiles.set(key, [i]);
+  });
+  for (const tile of tiles.values()) {
+    const mesh = instances(scene, shape, material, tile.map((i) => matrices[i]), tile.map((i) => colors[i]), cast);
+    mesh.computeBoundingSphere();
+    // Room for what sways past where it stands.
+    if (mesh.boundingSphere) mesh.boundingSphere.radius += 2.5;
+    mesh.frustumCulled = true;
+  }
 }
 
 const turnY = new THREE.Quaternion();
@@ -144,16 +167,27 @@ function tubeSponge(seed: number): THREE.BufferGeometry {
 }
 
 function tableCoral(): THREE.BufferGeometry {
-  const profile = [new THREE.Vector2(0.18, 0), new THREE.Vector2(0.14, 0.4), new THREE.Vector2(0.5, 0.62), new THREE.Vector2(1.1, 0.74), new THREE.Vector2(1.18, 0.8), new THREE.Vector2(0.9, 0.84), new THREE.Vector2(0.01, 0.78)];
-  const g = new THREE.LatheGeometry(profile, 18);
+  const profile = [new THREE.Vector2(0.18, 0), new THREE.Vector2(0.14, 0.4), new THREE.Vector2(0.5, 0.62), new THREE.Vector2(1.1, 0.74), new THREE.Vector2(1.18, 0.8), new THREE.Vector2(0.98, 0.85), new THREE.Vector2(0.55, 0.8), new THREE.Vector2(0.01, 0.74)];
+  const g = new THREE.LatheGeometry(profile, 36);
   const p = g.getAttribute('position');
   for (let i = 0; i < p.count; i += 1) {
     const a = Math.atan2(p.getX(i), p.getZ(i));
     const k = 1 + Math.sin(a * 5) * 0.09 + Math.sin(a * 3 + 1) * 0.1;
+    const r = Math.hypot(p.getX(i), p.getZ(i));
     p.setX(i, p.getX(i) * k); p.setZ(i, p.getZ(i) * k);
+    if (r > 0.4) p.setY(i, p.getY(i) + Math.cos(a * 18) * 0.035 * r + Math.sin(a * 4) * 0.06 * r);
   }
   g.computeVertexNormals();
-  return part(g, 0xffffff);
+  // Dark at the heart, pale where it grows at the rim.
+  const out = part(g, 0xffffff);
+  const at = out.getAttribute('position');
+  const color = out.getAttribute('color');
+  for (let i = 0; i < at.count; i += 1) {
+    const r = Math.hypot(at.getX(i), at.getZ(i));
+    const shade = 0.42 + Math.min(1, r / 1.2) * 0.4 + Math.max(0, r - 0.98) * 2.6 + Math.sin(r * 30) * 0.09;
+    color.setXYZ(i, shade, shade, shade);
+  }
+  return out;
 }
 
 function fishShape(): THREE.BufferGeometry {
@@ -168,18 +202,20 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
   const detail = kit.quality === 'low' ? 0.5 : kit.quality === 'medium' ? 0.8 : 1;
 
   // ---- light and water ------------------------------------------------------
-  const fog = new THREE.FogExp2(DEEP.getHex(), 0.0135);
+  const fog = new THREE.FogExp2(DEEP[0].getHex(), 0.0155);
   scene.fog = fog;
-  const back = DEEP.clone();
+  const back = DEEP[0].clone();
+  const water3 = DEEP[0].clone();
+  const patches: Patch[] = [];
   scene.background = back;
-  const sky = new THREE.HemisphereLight(0x8fe6ea, 0x1c3a3a, 0.85);
+  const sky = new THREE.HemisphereLight(0x69b4e6, 0x12303c, 0.62);
   scene.add(sky);
-  const moon = new THREE.DirectionalLight(0xd4fff2, 3);
+  const moon = new THREE.DirectionalLight(0xa8d8ff, 2.1);
   moon.castShadow = true;
   const map = kit.quality === 'high' ? 2048 : 1024;
   moon.shadow.mapSize.set(map, map);
-  moon.shadow.camera.left = -30; moon.shadow.camera.right = 30;
-  moon.shadow.camera.top = 30; moon.shadow.camera.bottom = -30;
+  moon.shadow.camera.left = -26; moon.shadow.camera.right = 26;
+  moon.shadow.camera.top = 26; moon.shadow.camera.bottom = -26;
   moon.shadow.camera.near = 1; moon.shadow.camera.far = 80;
   moon.shadow.bias = -0.0008;
   moon.shadow.normalBias = 0.06;
@@ -212,18 +248,21 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
   }
   ground.setAttribute('color', new THREE.BufferAttribute(gc, 3));
   ground.computeVertexNormals();
-  const floor = new THREE.Mesh(ground, underwater(new THREE.MeshStandardMaterial({ map: sand.map, bumpMap: sand.bump, bumpScale: 1.3, vertexColors: true, roughness: 0.94, metalness: 0 }), { caustic: 0.85 }));
+  const floor = new THREE.Mesh(ground, underwater(new THREE.MeshStandardMaterial({ map: sand.map, bumpMap: sand.bump, bumpScale: 1.3, vertexColors: true, roughness: 0.9, metalness: 0 }), { caustic: 0.62, floor: true }));
   floor.receiveShadow = true;
+  // Drawn after everything that stands on it, so what they hide is never worked out.
+  floor.renderOrder = 1;
   scene.add(floor);
 
   // ---- rock -----------------------------------------------------------------
   const rock = rockSurface(kit);
-  const rockMaterial = underwater(new THREE.MeshStandardMaterial({ map: rock.map, bumpMap: rock.bump, bumpScale: 3, roughness: 0.86, metalness: 0.02 }), { caustic: 0.7 });
+  const rockMaterial = underwater(new THREE.MeshStandardMaterial({ map: rock.map, bumpMap: rock.bump, bumpScale: 2.6, color: 0xb9c0cc, roughness: 0.84, metalness: 0.02 }), { caustic: 0.7 });
   const shapes = [1, 2, 3].map((seed) => boulder(seed, 3, 0.75, noise));
   const rocks: THREE.Matrix4[][] = [[], [], []];
   const tints: THREE.Color[][] = [[], [], []];
   const addRock = (x: number, z: number, r: number, squash: number, sink: number) => {
     const k = Math.floor(rand() * 3);
+    if (Math.hypot(x, z) < 50) patches.push({ x, z, r: r * 1.75, dark: 0.85 });
     rocks[k].push(placeAt(x, floorAt(x, z) - r * sink, z, rand() * 6.28, r, r * squash, r * (0.85 + rand() * 0.3)));
     tints[k].push(new THREE.Color().setHSL(0.52 + rand() * 0.2, 0.12, 0.62 + rand() * 0.25));
   };
@@ -254,7 +293,7 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
     dark.lookAt(0, 1.6, 0);
     scene.add(dark);
   }
-  shapes.forEach((g, i) => instances(scene, g, rockMaterial, rocks[i], tints[i], true));
+  shapes.forEach((g, i) => scatter(scene, g, rockMaterial, rocks[i], tints[i], true));
 
   // ---- kelp -----------------------------------------------------------------
   const kelpSkin = kelpSurface(kit);
@@ -272,15 +311,16 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
       const z = k.z + Math.cos(a) * r;
       const tall = 0.72 + rand() * 0.42 - (r / k.r) * 0.16;
       const which = i % 2;
+      patches.push({ x, z, r: 1.7, dark: 0.26 });
       plants[which].push(placeAt(x, floorAt(x, z) - 0.1, z, rand() * 6.28, tall));
       plantTints[which].push(new THREE.Color().setHSL(0.17 + rand() * 0.1, 0.35 + rand() * 0.25, 0.55 + rand() * 0.25));
     }
   }
-  [11, 23].forEach((seed, i) => instances(scene, kelpPlant(seed), kelpMaterial, plants[i], plantTints[i], true));
+  [11, 23].forEach((seed, i) => scatter(scene, kelpPlant(seed), kelpMaterial, plants[i], plantTints[i], true));
 
   // ---- sea grass ------------------------------------------------------------
   const grass: THREE.BufferGeometry[] = [];
-  for (let i = 0; i < 6; i += 1) grass.push(blade(v(Math.sin(i * 2) * 0.1, 0, Math.cos(i * 2) * 0.1), i * 1.05, 0.28 + (i % 3) * 0.12, 0.09, -0.1, 0.7 + (i % 2) * 0.3, i % 2 ? 0x8bbf6a : 0x5fa37a, 3));
+  for (let i = 0; i < 6; i += 1) grass.push(blade(v(Math.sin(i * 2) * 0.1, 0, Math.cos(i * 2) * 0.1), i * 1.05, 0.28 + (i % 3) * 0.12, 0.09, -0.1, 0.7 + (i % 2) * 0.3, i % 2 ? 0x7db08a : 0x4a9088, 3));
   const tufts: THREE.Matrix4[] = [];
   const tuftTints: THREE.Color[] = [];
   const blades = Math.round(1500 * detail);
@@ -291,22 +331,26 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
     const z = Math.cos(a) * r;
     if (noise(x * 0.14 + 80, z * 0.14) < 0.52) continue;
     if (PENS.some((p) => Math.hypot(x - p.x, z - p.z) < 6.6)) continue;
+    patches.push({ x, z, r: 0.75, dark: 0.3 });
     tufts.push(placeAt(x, floorAt(x, z) - 0.05, z, rand() * 6.28, 0.7 + rand() * 0.8));
-    tuftTints.push(new THREE.Color().setHSL(0.3 + rand() * 0.16, 0.4, 0.6 + rand() * 0.2));
+    tuftTints.push(new THREE.Color().setHSL(0.34 + rand() * 0.18, 0.34, 0.46 + rand() * 0.24));
   }
-  instances(scene, join(grass), underwater(new THREE.MeshStandardMaterial({ map: kelpSkin.map, bumpMap: kelpSkin.bump, vertexColors: true, side: THREE.DoubleSide, roughness: 0.6 }), { sway: 1.6, caustic: 0.7 }), tufts, tuftTints, false);
+  scatter(scene, join(grass), underwater(new THREE.MeshStandardMaterial({ map: kelpSkin.map, bumpMap: kelpSkin.bump, vertexColors: true, side: THREE.DoubleSide, roughness: 0.6 }), { sway: 1.6, caustic: 0.7 }), tufts, tuftTints, false);
 
   // ---- coral ----------------------------------------------------------------
   const skin = coralSurface(kit);
-  const coralMaterial = underwater(new THREE.MeshStandardMaterial({ map: skin.map, bumpMap: skin.bump, bumpScale: 2, vertexColors: true, roughness: 0.62, side: THREE.DoubleSide }), { caustic: 0.8 });
-  const brain = boulder(9, 3, 0.25, noise);
-  brain.setAttribute('uv', new THREE.Float32BufferAttribute(Array.from(brain.getAttribute('uv').array, (n) => n * 1.6), 2));
+  const coralMaterial = underwater(new THREE.MeshStandardMaterial({ map: skin.map, bumpMap: skin.bump, bumpScale: 3.2, vertexColors: true, roughness: 0.62, side: THREE.DoubleSide }), { caustic: 0.8 });
+  const maze = mazeSurface(kit);
+  const mazeMaterial = underwater(new THREE.MeshStandardMaterial({ map: maze.map, bumpMap: maze.bump, bumpScale: 4, vertexColors: true, roughness: 0.7 }), { caustic: 0.7 });
+  const brain = boulder(9, 4, 0.22, noise);
+  brain.setAttribute('uv', new THREE.Float32BufferAttribute(Array.from(brain.getAttribute('uv').array, (n) => n * 1.5), 2));
   const kinds = [branchingCoral(5), tubeSponge(8), tableCoral(), part(brain, 0xffffff)];
-  const hues = [0xff6f52, 0xffa53d, 0xe85fa8, 0x9f7bff, 0xffd35c, 0x46d1c4];
+  const hues = [0xe8644e, 0xe09a4c, 0xc9568f, 0x8f5f9c, 0xcfae58, 0x3fa8a0];
   const corals: THREE.Matrix4[][] = kinds.map(() => []);
   const coralTints: THREE.Color[][] = kinds.map(() => []);
   const addCoral = (x: number, z: number, s: number) => {
     const k = Math.floor(rand() * kinds.length);
+    patches.push({ x, z, r: s * (k === 0 ? 0.9 : k === 1 ? 1 : 1.5), dark: 0.7 });
     corals[k].push(placeAt(x, floorAt(x, z) - 0.05, z, rand() * 6.28, s * (k === 3 ? 0.7 : 1)));
     coralTints[k].push(new THREE.Color(hues[Math.floor(rand() * hues.length)]).multiplyScalar(0.8 + rand() * 0.3));
   };
@@ -324,18 +368,20 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
       addCoral(p.x + Math.sin(a) * r, p.z + Math.cos(a) * r, 0.7 + rand() * 0.7);
     }
   }
-  kinds.forEach((g, i) => instances(scene, g, coralMaterial, corals[i], coralTints[i], true));
+  kinds.forEach((g, i) => scatter(scene, g, i === 3 ? mazeMaterial : coralMaterial, corals[i], coralTints[i], true));
+
+  water.uShade.value = paintGround(kit, patches);
 
   // ---- fish -----------------------------------------------------------------
   const fishCount = Math.round(66 * detail);
-  const fish = instances(scene, fishShape(), underwater(new THREE.MeshStandardMaterial({ map: skin.map, vertexColors: true, roughness: 0.3, metalness: 0.5, side: THREE.DoubleSide }), { caustic: 0.7 }),
+  const fish = instances(scene, fishShape(), underwater(new THREE.MeshStandardMaterial({ map: skin.map, vertexColors: true, roughness: 0.3, metalness: 0.5, side: THREE.DoubleSide }), { caustic: 0.7, swims: 'fish' }),
     Array.from({ length: fishCount }, () => new THREE.Matrix4()), Array.from({ length: fishCount }, (_, i) => new THREE.Color([0xffc65a, 0x7fd0ff, 0xff8fa0][i % 3])), true);
 
   // ---- shafts of light ------------------------------------------------------
   const shaft = new THREE.PlaneGeometry(3.4, 26);
   shaft.translate(0, 13, 0);
   const cross = join([part(shaft.clone(), 0xffffff), part(shaft.clone().rotateY(Math.PI / 2), 0xffffff)]);
-  const shaftMaterial = new THREE.MeshBasicMaterial({ map: shaftTexture(kit), color: 0x8ff5e6, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+  const shaftMaterial = new THREE.MeshBasicMaterial({ map: shaftTexture(kit), color: 0x7fd0ff, transparent: true, opacity: 0.07, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
   const shafts = new THREE.InstancedMesh(cross, shaftMaterial, 16);
   shafts.frustumCulled = false;
   const tilt = new THREE.Quaternion().setFromEuler(new THREE.Euler(0.24, 0, 0.2));
@@ -354,19 +400,20 @@ export function buildReef(kit: Kit, scene: THREE.Scene): Reef {
   const at = v(0, 0, 0);
   return {
     rock, rockMaterial,
-    update(_dt, clock, focus, turn) {
+    update(dt, clock, focus, turn, act) {
       water.uTime.value = clock;
       water.uTurn.value = turn;
       // The shadow box follows the player, a whole step at a time so the edges do not crawl.
-      const step = 60 / map * 4;
+      const step = 52 / map * 4;
       const fx = Math.round(focus.x / step) * step;
       const fz = Math.round(focus.z / step) * step;
       moon.target.position.set(fx, 0, fz);
       moon.position.set(fx - 13, 38, fz + 15);
-      fog.color.copy(DEEP).lerp(TURNED, turn * 0.8);
+      water3.lerp(DEEP[Math.max(0, Math.min(2, act))], Math.min(1, dt * 0.5));
+      fog.color.copy(water3).lerp(TURNED, turn * 0.8);
       back.copy(fog.color);
-      moon.intensity = 3 - turn * 0.9;
-      shaftMaterial.opacity = 0.055 + Math.sin(clock * 0.4) * 0.015;
+      moon.intensity = 2.1 - turn * 0.6;
+      shaftMaterial.opacity = 0.075 + Math.sin(clock * 0.4) * 0.015;
       for (let i = 0; i < fishCount; i += 1) {
         const school = i % 3;
         const n = Math.floor(i / 3);

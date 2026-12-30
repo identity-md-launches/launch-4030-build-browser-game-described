@@ -7,29 +7,31 @@
 // and surge.ts, and the numbers in tuning.ts), the map in map.ts, the place in
 // reef.ts, pens.ts, shells.ts and lamps.ts, the creatures in diver.ts,
 // seahorses.ts, moray.ts and medusae.ts, sound in audio.ts, what is said in
-// coach.ts and what is drawn over the view in overlay.ts.
+// coach.ts and what is drawn over the view in overlay.ts. The rest is look: ground.ts
+// paints the sea floor, blobs.ts, rings.ts, snow.ts and particles.ts are the small
+// lights and shades, and post.ts is the lens each frame is seen through.
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
 import { createSound } from './audio';
 import { Coach } from './coach';
+import { buildBlobs } from './blobs';
 import { buildDiver } from './diver';
-import { CALL_HOLDS, CALL_RANGE } from './flock';
+import { CALL_HOLDS, CALL_RANGE, SHOAL } from './flock';
 import { buildLamps } from './lamps';
 import { LANTERN_GUARD, LANTERN_LIFE, MOST_LANTERNS } from './lanterns';
-import { floorAt, PENS, PEN_SIZE } from './map';
+import { floorAt, PENS, PEN_SIZE, resolve } from './map';
 import { buildMedusae } from './medusae';
 import { buildMoray } from './moray';
 import { clearOverlay, drawOverlay, POPUP_LIFE, type Popup } from './overlay';
 import { Particles } from './particles';
 import { buildPens } from './pens';
+import { buildLens } from './post';
+import { buildRings } from './rings';
 import { buildReef, reflections } from './reef';
 import { FLASH_RANGE, GOAL, KICK_SPEED, Run, SWIM_SPEED, type Ending, type RunEvent } from './run';
 import { buildSeahorses } from './seahorses';
 import { buildShells } from './shells';
+import { buildSnow } from './snow';
 import { water } from './water';
 
 const minutes = (seconds: number): string => `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.floor(Math.max(0, seconds) % 60)).padStart(2, '0')}`;
@@ -42,7 +44,7 @@ function setup(kit: Kit): Game {
   const camera = new THREE.PerspectiveCamera(50, 16 / 9, 0.5, 220);
   kit.renderer.toneMappingExposure = 1.12;
   scene.environment = reflections(kit);
-  scene.environmentIntensity = 0.42;
+  scene.environmentIntensity = 0.34;
 
   const reef = buildReef(kit, scene);
   const pens = buildPens(kit, scene, reef);
@@ -53,6 +55,9 @@ function setup(kit: Kit): Game {
   scene.add(diver.group);
   const particles = new Particles(kit.quality === 'low' ? 700 : 1600);
   scene.add(particles.points);
+  const snow = buildSnow(kit, scene);
+  const blobs = buildBlobs(kit, scene, 80);
+  const lens = buildLens(kit, scene, camera);
   const sound = createSound(kit);
   const run = new Run();
   run.start('');
@@ -61,21 +66,9 @@ function setup(kit: Kit): Game {
   const coach = new Coach(kit);
   let popups: Popup[] = [];
 
-  // Rings that run out along the sea floor: three for the call, one for the flash.
-  const ringShape = new THREE.RingGeometry(0.955, 1, 96).rotateX(-Math.PI / 2);
-  const makeRing = (color: number) => {
-    const material = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false, side: THREE.DoubleSide });
-    const mesh = new THREE.Mesh(ringShape, material);
-    mesh.visible = false;
-    mesh.renderOrder = 3;
-    scene.add(mesh);
-    return { mesh, material };
-  };
-  const callRings = [0, 1, 2].map(() => makeRing(0xffd58a));
-  const flashRing = makeRing(0xf4fff0);
+  const rings = buildRings(scene);
   let callShown = 0;
   let flash = 0;
-  let flashAge = 1;
 
   // ---- the view --------------------------------------------------------------
   const focus = new THREE.Vector3();
@@ -94,16 +87,25 @@ function setup(kit: Kit): Game {
   let playing = false;
   /** Seconds left of a hit's short slowing of time. */
   let slow = 0;
+  /** Seconds left of the scene between the end of a run and the end screen. */
+  let outro = 0;
   /** 1 on a kick, falling to 0: the view draws back a little. */
   let rush = 0;
   let bubbleIn = 0;
 
   const placeCamera = (dt: number, snap: boolean): void => {
     wanted.set(run.x + run.vx * 0.35, 1.5, run.z + run.vz * 0.35);
+    if (!playing) {
+      // Behind a menu the diver stands clear of the panel: above it on an upright phone, to its right elsewhere.
+      const back = camera.aspect < 0.8 ? 15 : 0;
+      const aside = camera.aspect < 0.8 ? 0 : 3.6;
+      wanted.x += -Math.sin(camYaw) * back + Math.cos(camYaw) * aside;
+      wanted.z += -Math.cos(camYaw) * back - Math.sin(camYaw) * aside;
+    }
     if (snap) focus.copy(wanted); else focus.lerp(wanted, 1 - Math.exp(-dt * 5));
     // A narrow view stands further back, so as much of the basin fits across it.
-    const far = ((playing ? 24 : 19) + rush * 2.4) * Math.max(1, Math.min(1.45, 0.8 / camera.aspect));
-    camFar += (far - camFar) * (snap ? 1 : 1 - Math.exp(-dt * (rush > 0 ? 6 : 2)));
+    const far = ((outro > 0 ? (run.ending === 'won' ? 34 : 17) : playing ? 24 : 19) + rush * 2.4) * Math.max(1, Math.min(1.45, 0.8 / camera.aspect));
+    camFar += (far - camFar) * (snap ? 1 : 1 - Math.exp(-dt * (rush > 0 ? 6 : outro > 0 ? 1.1 : 2)));
     const flat = Math.cos(camPitch) * camFar;
     camera.position.set(focus.x - Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * camFar, focus.z - Math.cos(camYaw) * flat);
     if (shake > 0.001) {
@@ -124,7 +126,7 @@ function setup(kit: Kit): Game {
     rush = Math.max(0, rush - dt * 2.4);
     for (const p of popups) p.age += dt;
     popups = popups.filter((p) => p.age < POPUP_LIFE);
-    const near = playing ? Math.min(1, Math.max(0, 1 - run.tide / 25)) : run.ending === 'tide' ? 1 : 0;
+    const near = playing ? Math.min(1, Math.max(0, 1 - run.tide / 25)) : run.ending === 'tide' && outro > 0 ? 1 : 0;
     turn += (near - turn) * Math.min(1, dt * 1.5);
     const spin = Math.atan2(Math.sin(run.heading - lastHeading), Math.cos(run.heading - lastHeading)) / Math.max(dt, 0.001);
     lastHeading = run.heading;
@@ -142,8 +144,8 @@ function setup(kit: Kit): Game {
     const flow = Math.hypot(run.current.x, run.current.z);
     const bend = flow > 1.5 ? 1.5 / flow : 1;
     water.uCurrent.value.set(run.current.x * bend, run.current.z * bend);
-    reef.update(dt, clock, focus, turn);
-    pens.update(dt, clock, run.flock.inPen);
+    reef.update(dt, clock, focus, turn, run.act);
+    pens.update(dt, clock, run.flock.inPen, focus);
     herd.update(dt, clock, run.flock.horses, run.eels);
     run.eels.forEach((eel, i) => morays[i].update(dt, clock, eel));
     medusae.update(clock, run.bloom.jellies);
@@ -151,17 +153,8 @@ function setup(kit: Kit): Game {
     lamps.update(dt, clock, run.lanterns.all);
 
     callShown += ((run.calling ? 1 : 0) - callShown) * Math.min(1, dt * 8);
-    callRings.forEach((ring, i) => {
-      const t = (clock * 0.75 + i / 3) % 1;
-      ring.mesh.visible = callShown > 0.02;
-      ring.mesh.position.set(run.x, 0.9, run.z);
-      ring.mesh.scale.setScalar(1 + t * (CALL_RANGE - 1));
-      ring.material.opacity = callShown * (1 - t) * 0.5;
-    });
-    flashAge = Math.min(1, flashAge + dt * 2.2);
-    flashRing.mesh.visible = flashAge < 1;
-    flashRing.mesh.scale.setScalar(1 + (1 - Math.pow(1 - flashAge, 3)) * FLASH_RANGE);
-    flashRing.material.opacity = (1 - flashAge) * 0.9;
+    rings.call(run.x, run.z, clock, callShown, CALL_RANGE);
+    rings.update(dt);
 
     // The diver's breath, silt that shows the current, and plankton.
     bubbleIn -= dt;
@@ -183,6 +176,7 @@ function setup(kit: Kit): Game {
       const { x, z } = run.surge;
       particles.emit({ x: focus.x + x * back + z * side, y: 0.5 + Math.random() * 4.5, z: focus.z + z * back - x * side, vx: x * pace, vy: 0.1, vz: z * pace, life: 1.5, size: 0.24, r: 0.24, g: 0.5, b: 0.5 });
     }
+    for (const eel of run.eels) if (eel.out && Math.random() < dt * Math.abs(eel.speed) * 1.6) silt(eel.x - Math.sin(eel.heading) * 3 * Math.random(), eel.z - Math.cos(eel.heading) * 3 * Math.random(), 1, 0.8);
     // What a moray carries leaves a trail to follow, and a lit lantern sheds sparks.
     for (const eel of run.eels) if (eel.state === 'carry' && Math.random() < dt * 24) particles.emit({ x: eel.x, y: eel.y, z: eel.z, vx: (Math.random() - 0.5) * 0.6, vy: 0.6, vz: (Math.random() - 0.5) * 0.6, life: 1.6, size: 0.3, r: 1.2, g: 0.35, b: 0.25, drag: 1 });
     for (const l of run.lanterns.all) if (l.left > 0 && Math.random() < dt * 7) particles.emit({ x: l.x + 0.6, y: floorAt(l.x, l.z) + 2.3, z: l.z, vx: (Math.random() - 0.5) * 0.7, vy: 0.9, vz: (Math.random() - 0.5) * 0.7, life: 1.5, size: 0.2, r: 1, g: 0.75, b: 0.4, lift: 0.4 });
@@ -194,6 +188,14 @@ function setup(kit: Kit): Game {
     });
     kit.renderer.getDrawingBufferSize(viewSize);
     particles.update(dt, viewSize.y, camera.fov);
+    snow.update(dt, clock, focus, run.current, viewSize.y, camera.fov);
+    blobs.begin();
+    blobs.add(run.x, run.z, 1.5);
+    for (const h of run.flock.horses) if (h.state === 'free' || h.state === 'penned') blobs.add(h.x, h.z, 0.8);
+    for (const j of run.bloom.jellies) if (j.here) blobs.add(j.x, j.z, 1.7 * j.shown);
+    for (const eel of run.eels) if (eel.out) for (let i = 0; i < 5; i += 1) blobs.add(eel.x - Math.sin(eel.heading) * i * 1.3, eel.z - Math.cos(eel.heading) * i * 1.3, 1.3 - i * 0.12);
+    blobs.end();
+    lens.set(clock, kit.reducedMotion ? 0 : 1 + run.surge.power * 2.6 + hurt * 2, turn);
   };
 
   const burst = (e: RunEvent, count: number, speed: number, color: THREE.Color, k: number): void => particles.burst(e.x, 1.8, e.z, count, speed, 0.9, 0.4, color.r * k, color.g * k, color.b * k, 0.6);
@@ -214,41 +216,67 @@ function setup(kit: Kit): Game {
     slow = drag;
   };
 
+  /** Silt thrown up from the sea floor. */
+  const silt = (x: number, z: number, count: number, wide: number): void => {
+    for (let i = 0; i < count; i += 1) {
+      const a = Math.random() * Math.PI * 2;
+      const v = Math.random() * wide;
+      particles.emit({ x: x + Math.cos(a) * 0.6, y: floorAt(x, z) + 0.3, z: z + Math.sin(a) * 0.6, vx: Math.cos(a) * v, vy: 0.5 + Math.random() * 1.2, vz: Math.sin(a) * v, life: 1.6 + Math.random(), size: 0.7 + Math.random() * 0.6, r: 0.1, g: 0.15, b: 0.16, drag: 1.4 });
+    }
+  };
+  /** Points the sound of something at where it is in the view. */
+  const placeSound = (x: number, z: number): void => {
+    const dx = x - run.x;
+    const dz = z - run.z;
+    sound.place((-dx * Math.cos(camYaw) + dz * Math.sin(camYaw)) / 18, 1 / (1 + Math.max(0, Math.hypot(dx, dz) - 7) / 13));
+  };
+
   const show = (e: RunEvent, input: InputState): void => {
     coach.hear(e, run, input);
+    placeSound(e.x, e.z);
     switch (e.kind) {
       case 'kick': sound.play('kick'); if (!kit.reducedMotion) rush = 1; particles.burst(e.x, diverY(), e.z, 16, 3, 0.8, 0.22, 0.4, 0.7, 0.75, 1.5); break;
       case 'flash':
         sound.play('flash');
         flash = 1;
-        flashAge = 0;
-        flashRing.mesh.position.set(e.x, 1.4, e.z);
+        rings.send(e.x, e.z, 0xf4fff0, FLASH_RANGE, 0.55, 1.1);
+        rings.send(e.x, e.z, 0xffd58a, FLASH_RANGE * 0.7, 0.8, 0.7);
         burst(e, 34, 12, PALE, 1.4);
         break;
       case 'dim': sound.play('dim'); pop(e, 'Lamp recharging', 'bad'); break;
-      case 'winded': sound.play('winded'); pop(e, 'Out of breath', 'bad'); break;
-      case 'ready': sound.play('ready'); break;
-      case 'pen': sound.chime(e.n); burst(e, 18, 4, PALE, 0.9); pop(e, e.n > 1 ? `+${Math.round(e.gain)} s, ${e.n} in a row` : `+${Math.round(e.gain)} s`); break;
+      case 'winded': sound.play('winded'); particles.burst(e.x, diverY() + 0.4, e.z, 18, 1.4, 1.6, 0.26, 0.3, 0.5, 0.55, 1.6); pop(e, 'Out of breath', 'bad'); break;
+      case 'ready': sound.play('ready'); particles.burst(lampAt.x, lampAt.y, lampAt.z, 10, 2.4, 0.7, 0.2, 1.3, 1, 0.55, 0.4); rings.send(lampAt.x, lampAt.z, 0xffd58a, 2.2, 0.6, 0.5); break;
+      case 'pen': sound.chime(e.n); {
+        const home = PENS.reduce((a, b) => (Math.hypot(b.x - e.x, b.z - e.z) < Math.hypot(a.x - e.x, a.z - e.z) ? b : a));
+        const color = new THREE.Color(home.color);
+        burst(e, 22, 4.5, color, 1.5);
+        rings.send(e.x, e.z, home.color, 3.4, 0.7, 0.8);
+      } pop(e, e.n > 1 ? `+${Math.round(e.gain)} s, ${e.n} in a row` : `+${Math.round(e.gain)} s`); break;
       case 'full': {
         sound.play('full');
         const color = new THREE.Color(PENS[e.n]?.color ?? 0xffffff);
         particles.burst(e.x, 1.5, e.z, 90, 9, 1.8, 0.5, color.r * 1.8, color.g * 1.8, color.b * 1.8, 1.4);
+        rings.send(e.x, e.z, PENS[e.n]?.color ?? 0xffffff, 14, 1.4, 0.6);
+        rings.send(e.x, e.z, 0xfff4dc, 9, 1, 0.4);
         pop(e, `Pen full, +${Math.round(e.gain)} s`);
         if (!kit.reducedMotion) shake = 0.35;
         break;
       }
-      case 'shoal': sound.play('shoal'); coach.once('shoal', 'Another shoal has come into the kelp. Your chart shows where.', 5); break;
+      case 'shoal': sound.play('shoal'); run.flock.horses.forEach((h, i) => { if (h.state === 'free' && i >= (run.flock.shoals - 1) * SHOAL) { const c = herd.colorOf(i); particles.burst(h.x, 3, h.z, 9, 2.4, 1.5, 0.34, c.r, c.g, c.b, 1.2); } }); coach.once('shoal', 'Another shoal has come into the kelp. Your chart shows where.', 5); break;
       case 'eelOut':
         sound.play('growl');
+        silt(Math.sin(Math.atan2(e.x, e.z)) * 43, Math.cos(Math.atan2(e.x, e.z)) * 43, 26, 4);
         break;
-      case 'rear': sound.play('growl'); break;
-      case 'strike': sound.play('strike'); break;
-      case 'caught': sound.play('caught'); burst(e, 22, 5, BLOOD, 1.3); break;
+      case 'rear': sound.play('growl'); rings.send(e.x, e.z, 0xff4a3a, 3.4, 0.6, 0.9); break;
+      case 'strike': sound.play('strike'); silt(e.x, e.z, 14, 3.5); break;
+      case 'caught': sound.play('caught'); burst(e, 22, 5, BLOOD, 1.3); rings.send(e.x, e.z, 0xff4a3a, 4.5, 0.6); break;
       case 'swallowed': {
         sound.play('swallowed');
+        silt(e.x, e.z, 20, 3);
+        burst(e, 20, 3, BLOOD, 0.9);
         break;
       }
-      case 'rescue': sound.play('rescue'); burst(e, 30, 6, PALE, 1.3); pop(e, 'Saved, +150'); break;
+      case 'rescue': sound.play('rescue'); burst(e, 30, 6, PALE, 1.3); rings.send(e.x, e.z, 0xeafff6, 5, 0.8); pop(e, 'Saved, +150'); break;
       case 'repel': sound.play('repel'); burst(e, 24, 8, PALE, 1.1); pop(e, 'Driven off, +60'); if (!kit.reducedMotion) slow = 0.1; break;
       case 'bite':
         sound.play('bite');
@@ -259,25 +287,31 @@ function setup(kit: Kit): Game {
         sound.play('sting');
         jolt(0.6, 0.1);
         burst(e, 34, 7, VIOLET, 1.6);
+        rings.send(e.x, e.z, 0xb98cff, 5, 0.6, 0.9);
         pop(e, 'Stung', 'bad');
         break;
       case 'startle': sound.play('startle'); burst(e, 8, 3.5, VIOLET, 1.1); break;
       case 'shove': sound.play('shove'); burst(e, 20, 7, VIOLET, 0.9); break;
-      case 'eelStung': sound.play('sting'); sound.play('repel'); burst(e, 60, 9, VIOLET, 1.8); pop(e, 'Stung it, +100'); if (!kit.reducedMotion) slow = 0.12; break;
+      case 'eelStung': sound.play('sting'); sound.play('repel'); burst(e, 60, 9, VIOLET, 1.8); rings.send(e.x, e.z, 0xb98cff, 7, 0.8, 1); pop(e, 'Stung it, +100'); if (!kit.reducedMotion) slow = 0.12; break;
       case 'clam': sound.play('clam'); particles.burst(e.x, 1.6, e.z, 12, 1.6, 1.4, 0.18, 0.4, 0.7, 0.75, 2); break;
-      case 'pearl': sound.play('pearl'); burst(e, 36, 6, GOLD, 1.5); pop(e, 'Pearl, breath full'); break;
+      case 'pearl': sound.play('pearl'); burst(e, 36, 6, GOLD, 1.5); rings.send(e.x, e.z, 0xffe6bd, 5, 0.9); pop(e, 'Pearl, breath full'); break;
       case 'pinch': sound.play('pinch'); jolt(0.6, 0.1); burst(e, 16, 5, BLOOD, 1.1); break;
-      case 'lantern': sound.play('lantern'); burst(e, 44, 8, GOLD, 1.5); if (!kit.reducedMotion) shake = 0.25; break;
+      case 'lantern': sound.play('lantern'); burst(e, 44, 8, GOLD, 1.5); rings.send(e.x, e.z, 0xffc978, LANTERN_GUARD, 0.9, 1); if (!kit.reducedMotion) shake = 0.25; break;
       case 'noLantern': sound.play('dim'); pop(e, 'No pearl', 'bad'); break;
       case 'lanternOut': sound.play('lanternOut'); burst(e, 16, 3, GOLD, 0.7); break;
-      case 'surgeWarn': sound.play('surgeWarn'); break;
+      case 'surgeWarn': sound.play('surgeWarn'); for (let i = 0; i < 8; i += 1) silt(focus.x + (Math.random() - 0.5) * 26, focus.z + (Math.random() - 0.5) * 18, 3, 1.5); break;
       case 'surge': sound.play('surge'); if (!kit.reducedMotion) shake = 0.45; break;
-      case 'act': sound.play('act'); break;
+      case 'act': sound.play('act'); rings.send(e.x, e.z, e.n > 1 ? 0x7f9dff : 0xb98cff, 38, 2.6, 0.7); break;
       case 'mate': sound.play('mate'); break;
-      case 'tideLow': sound.play('tide'); break;
-      case 'won': sound.play('win'); break;
+      case 'tideLow': sound.play('tide'); rings.send(e.x, e.z, 0xff7fc0, 30, 2.2, 0.6); break;
+      case 'won':
+        sound.play('win');
+        for (const pen of PENS) { rings.send(pen.x, pen.z, pen.color, 24, 2.4, 0.45); const c = new THREE.Color(pen.color); particles.burst(pen.x, 2, pen.z, 70, 9, 2.4, 0.5, c.r * 1.8, c.g * 1.8, c.b * 1.8, 2); }
+        rings.send(e.x, e.z, 0xfff0d0, 16, 1.8, 0.4);
+        break;
       case 'lost': sound.play('lose'); break;
     }
+    sound.place(0, 1);
   };
 
   let goalShown = '';
@@ -313,8 +347,8 @@ function setup(kit: Kit): Game {
       reason: said?.reason,
       results: [
         { label: 'Time', value: minutes(run.time) },
-        { label: 'Seahorses penned', value: `${run.flock.penned} of ${GOAL}` },
-        { label: 'Pens filled', value: `${run.full} of ${PENS.length}` },
+        { label: 'Penned', value: `${run.flock.penned}/${GOAL}` },
+        { label: 'Pens filled', value: `${run.full}/${PENS.length}` },
         { label: 'Lost to the morays', value: String(run.lost) },
         { label: 'Pulled from their jaws', value: String(run.rescued) },
         { label: 'Lanterns planted', value: String(run.planted) },
@@ -322,45 +356,55 @@ function setup(kit: Kit): Game {
     });
   };
 
-  // ---- drawing, with a soft glow on everything bright ------------------------
-  let composer: EffectComposer | null = null;
-  let composedAt = '';
-  const sized = new THREE.Vector2();
-  const render = (renderer: THREE.WebGLRenderer): void => {
-    if (kit.quality === 'low') { renderer.render(scene, camera); return; }
-    renderer.getDrawingBufferSize(sized);
-    if (!composer) {
-      composer = new EffectComposer(renderer, new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 }));
-      composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.5, 0.75, 0.95));
-      composer.addPass(new OutputPass());
-    }
-    const key = `${sized.x}x${sized.y}`;
-    if (key !== composedAt) { composedAt = key; composer.setSize(sized.x, sized.y); }
-    composer.render();
+  /** The run is decided. The reef answers for a moment before the end screen comes up. */
+  const leave = (dt: number): void => {
+    outro -= dt;
+    run.calling = false;
+    if (run.ending === 'tide') {
+      // The tide takes hold of everything loose, the diver too.
+      run.surge.power = Math.min(1, run.surge.power + dt * 1.4);
+      run.x += run.current.x * dt * 0.9;
+      run.z += run.current.z * dt * 0.9;
+      resolve(run, 0.8);
+    } else if (run.ending === 'eel') run.lamp = Math.max(0, run.lamp - dt * 0.7);
+    run.vx *= Math.max(0, 1 - dt * 3);
+    run.vz *= Math.max(0, 1 - dt * 3);
+    run.drift(clock);
+    run.bloom.step(dt, clock, run, run.current, run.lanterns.all);
+    run.flock.step(dt, clock, { x: run.x, z: run.z, speed: 0, calling: false }, [], run.current, run.lanterns.all, () => undefined);
+    placeCamera(dt, false);
+    animate(dt);
+    sound.update(dt, { warmth: run.progress, speed: 0, calling: false, danger: 0, turn: run.ending === 'tide' ? 1 : 0, act: 0, surge: run.surge.power, prise: 0, followers: 0, jelly: 0 });
+    readouts();
+    if (outro <= 0) { playing = false; finish(run.ending); }
   };
+
+  const render = (renderer: THREE.WebGLRenderer): void => { lens.render(renderer); };
 
   const game: Game = {
     scene,
     camera,
     render,
+    // Behind a menu the diver is framed around the panel, and the panel moves with the shape of the view.
+    resize() { if (!playing) placeCamera(0, true); },
     start(options: RunOptions) {
       run.start(options.water ?? '');
       playing = true;
       popups = [];
       goalShown = '';
-      slow = 0; rush = 0;
+      slow = 0; rush = 0; outro = 0;
+      rings.clear();
       coach.start();
       camYaw = Math.PI;
       camPitch = PITCH;
-      shake = 0; hurt = 0; flash = 0; flashAge = 1; turn = 0; callShown = 0;
+      shake = 0; hurt = 0; flash = 0; turn = 0; callShown = 0;
       lastHeading = run.heading;
       particles.clear();
       run.eels.forEach((eel, i) => morays[i].reset(eel));
       placeCamera(0, true);
     },
     update(dt: number, input: InputState) {
-      if (run.ending !== 'playing') return;
+      if (run.ending !== 'playing') { if (outro > 0) leave(dt); return; }
       camYaw -= input.look.x;
       camPitch = Math.max(0.72, Math.min(1.38, camPitch - input.look.y));
       const s = Math.sin(camYaw);
@@ -382,10 +426,14 @@ function setup(kit: Kit): Game {
       placeCamera(dt, false);
       animate(dt);
       const danger = Math.max(...run.eels.map((eel) => (eel.out && eel.state !== 'flee' ? 1 - Math.hypot(eel.x - run.x, eel.z - run.z) / 24 : 0)), 0);
+      const jelly = Math.max(0, ...run.bloom.jellies.map((j) => (j.here ? 1 - Math.hypot(j.x - run.x, j.z - run.z) / 9 : 0)));
       const prise = Math.max(...run.clams.all.map((c) => c.prise));
-      sound.update(dt, { warmth: run.progress, speed: Math.min(1, run.speed / SWIM_SPEED), calling: run.calling, danger, turn, act: run.act, surge: run.surge.power, prise });
+      sound.update(dt, { warmth: run.progress, speed: Math.min(1, run.speed / SWIM_SPEED), calling: run.calling, danger, turn, act: run.act, surge: run.surge.power, prise, followers: run.flock.following, jelly });
       readouts();
-      if (run.ending !== 'playing') { playing = false; finish(run.ending); }
+      if (run.ending !== 'playing') {
+        outro = 2.4;
+        kit.hud.say(run.ending === 'won' ? 'All three pens are full. They are safe.' : run.ending === 'tide' ? 'The tide has turned.' : run.ending === 'eel' ? 'Your lamp goes dark.' : 'Too few are left to fill the pens.', 3);
+      }
     },
     idle(dt: number) {
       // Title and end screens: the reef stays alive and the camera drifts around the diver.
@@ -399,10 +447,10 @@ function setup(kit: Kit): Game {
       run.surge.power = Math.max(0, run.surge.power - dt);
       run.drift(clock);
       run.bloom.step(dt, clock, run, run.current, run.lanterns.all);
-      run.flock.step(dt, clock, { x: run.x, z: run.z, speed: 0, calling: false }, [], run.current, run.lanterns.all, () => undefined);
+      run.flock.step(dt, clock, { x: run.x, z: run.z, speed: 0, calling: run.time === 0 }, [], run.current, run.lanterns.all, () => undefined);
       placeCamera(dt, false);
       animate(dt);
-      sound.update(dt, { warmth: run.progress, speed: 0, calling: false, danger: 0, turn: 0, act: 0, surge: 0, prise: 0 });
+      sound.update(dt, { warmth: run.progress, speed: 0, calling: false, danger: 0, turn: 0, act: 0, surge: 0, prise: 0, followers: 0, jelly: 0 });
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
@@ -420,6 +468,8 @@ function setup(kit: Kit): Game {
     },
   };
 
+  // Before the first run a few seahorses keep the diver company on the title screen.
+  for (let i = 0; i < 5; i += 1) { const h = run.flock.horses[i]; h.x = Math.sin(i * 1.4 + 2.4) * 3.6; h.z = Math.cos(i * 1.4 + 2.4) * 3.6; }
   camYaw = Math.PI - 0.5;
   camPitch = 0.74;
   placeCamera(0, true);
@@ -428,8 +478,8 @@ function setup(kit: Kit): Game {
 
 export const gameDefinition: GameDefinition = {
   title: 'Kelp Shepherd',
-  tagline: 'Bring them in before the tide turns',
-  briefing: 'You are the diver with the lamp. Call glowing seahorses out of the kelp and lead them into three pens before slack water ends. A moray eel hunts any that stray, and jellies drift in as the water wakes.',
+  tagline: 'Bring the glowing herd home',
+  briefing: 'You are the diver with the lamp. Call seahorses out of the kelp and lead them into three pens before the tide turns. A moray eel hunts any that stray.',
   theme: { accent: '#ffb84d', ink: '#eafaf4', surface: '#04181f' },
   actions: { primary: 'Call', secondary: 'Flash', dash: 'Kick', use: 'Plant' },
   options: [

@@ -5,7 +5,7 @@ import * as THREE from 'three';
 import type { Kit } from '../platform/kit/types';
 import type { Eel } from './eel';
 import { FLOCK_SIZE, type Horse } from './flock';
-import { floorAt } from './map';
+import { floorAt, kelpAt } from './map';
 import { join, part, sweep, v } from './shapes';
 import { glowTexture, platedSurface } from './textures';
 import { underwater } from './water';
@@ -51,14 +51,14 @@ function seahorseShape(): THREE.BufferGeometry {
 
 export function buildSeahorses(kit: Kit, scene: THREE.Scene): Seahorses {
   const plates = platedSurface(kit, 5, 6, 221);
-  const material = underwater(new THREE.MeshStandardMaterial({ map: plates.map, bumpMap: plates.bump, bumpScale: 1.4, vertexColors: true, roughness: 0.38, metalness: 0.05, side: THREE.DoubleSide }), { caustic: 0.3, glow: 1.5 });
+  const material = underwater(new THREE.MeshStandardMaterial({ map: plates.map, bumpMap: plates.bump, bumpScale: 1.4, color: 0x8a8a8a, vertexColors: true, roughness: 0.38, metalness: 0.05, side: THREE.DoubleSide }), { caustic: 0.2, glow: 4.2, swims: 'seahorse' });
   const bodies = new THREE.InstancedMesh(seahorseShape(), material, FLOCK_SIZE);
   bodies.castShadow = true;
   bodies.frustumCulled = false;
   scene.add(bodies);
 
   const glow = glowTexture(kit);
-  const pools = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glow, transparent: true, opacity: 0.32, blending: THREE.AdditiveBlending, depthWrite: false }), FLOCK_SIZE);
+  const pools = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ map: glow, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false }), FLOCK_SIZE);
   pools.frustumCulled = false;
   scene.add(pools);
 
@@ -69,7 +69,7 @@ export function buildSeahorses(kit: Kit, scene: THREE.Scene): Seahorses {
   const haloTint = new THREE.BufferAttribute(haloColor, 3);
   haloShape.setAttribute('position', haloPosition);
   haloShape.setAttribute('color', haloTint);
-  const halos = new THREE.Points(haloShape, new THREE.PointsMaterial({ map: glow, size: 5.2, vertexColors: true, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false }));
+  const halos = new THREE.Points(haloShape, new THREE.PointsMaterial({ map: glow, size: 6.4, vertexColors: true, transparent: true, opacity: 0.62, blending: THREE.AdditiveBlending, depthWrite: false, depthTest: false }));
   halos.frustumCulled = false;
   halos.renderOrder = 4;
   scene.add(halos);
@@ -102,9 +102,11 @@ export function buildSeahorses(kit: Kit, scene: THREE.Scene): Seahorses {
         q.identity();
         size.setScalar(shown ? 2.8 + bright * 1.5 : 0);
         pools.setMatrixAt(i, m.compose(at, q, size));
-        pools.setColorAt(i, c.copy(colors[i]).multiplyScalar(0.28 + bright * 0.45));
+        pools.setColorAt(i, c.copy(colors[i]).multiplyScalar((0.28 + bright * 0.45) * (h.state === 'penned' ? 0.35 : 1)));
         haloAt[i * 3] = h.x; haloAt[i * 3 + 1] = shown ? y + 0.2 : -50; haloAt[i * 3 + 2] = h.z;
-        c.copy(colors[i]).multiplyScalar(shown ? 0.2 + bright * 0.4 : 0);
+        // Soft in the open, where the body is plain to see. Strong in kelp, where only the light gets out.
+        c.copy(colors[i]).multiplyScalar(shown ? 0.13 + bright * 0.12 + kelpAt(h.x, h.z) * 0.45 : 0);
+        if (h.state === 'penned') c.multiplyScalar(0.5);
         haloColor[i * 3] = c.r; haloColor[i * 3 + 1] = c.g; haloColor[i * 3 + 2] = c.b;
       });
       bodies.instanceMatrix.needsUpdate = true;

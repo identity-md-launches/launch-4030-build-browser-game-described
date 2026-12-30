@@ -9,7 +9,7 @@ What is implemented, where it lives, and what was checked. Two parts own the loo
 
 A real-time 3D game seen from above. A diver with a lamp on a crook calls glowing seahorses out of kelp and leads them into three pens of whale ribs before the tide turns. A moray eel hunts the strays, jellies scatter them, and surges carry them off.
 
-One idea carries the look: **warm, living light in a cool, dim sea.** Anything that glows matters to play (seahorses, lamp, pearls, lanterns, pen gates and shells). The one cold glow is violet, and it stings. Everything else is lit by one pale moon, a hemisphere light and a moving net of light on the sand. When the tide is about to turn, the fog and that net drift from teal to violet.
+One idea carries the look: **warm, living light in a cool, dim sea.** Anything that glows matters to play (seahorses, lamp, pearls, lanterns, pen gates and shells). The one cold glow is violet, and it stings. Everything else is lit by one blue moon, a hemisphere light and a moving net of light on the sand, all kept low so the glow leads the eye. The water changes with the run: teal in slack water, deeper blue in the bloom, indigo at the turn, and violet as the tide is about to go.
 
 ### How a run plays
 
@@ -30,6 +30,7 @@ Each rule touches the others:
 - **Plant** turns a pearl into a lantern. It gathers seahorses, shelters them from surges and keeps morays out, and it draws jellies, which burn it down faster.
 - **Morays** hunt strays. One that strikes or carries through a jelly is stung and turns for home, so a jelly can be used against it.
 - **Tide**: every seahorse penned wins back seconds, and fewer in each act.
+- **The end** plays out for 2.4 seconds before the end screen (`leave()` in `index.ts`): beams and ripples from all three pens on a win, the current carrying everything off when the tide turns, the lamp going dark when health runs out.
 
 | Tide | Slack water | Seconds per seahorse, by act | Jellies, by act | Second moray | Surges from | Score on a win |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -64,7 +65,11 @@ Each rule touches the others:
 | Rising words: good, bad | `#ffe9b0`, `#ffb3ab` | `overlay.ts` |
 | Alarm (the moray, its prey) | `#ff6b5e` | `ALARM` in `overlay.ts` |
 | Overlay panel and ink | `rgba(3, 22, 29, 0.72)`, `rgba(234, 250, 244, 0.96)` | `PANEL`, `INK` in `overlay.ts` |
-| Water, and water as the tide turns | `0x06303d`, `0x2b1836` | `DEEP`, `TURNED` in `reef.ts` |
+| Water by act, and as the tide turns | `0x05283a 0x0a2050 0x171b4c`, `0x2b1836` | `DEEP`, `TURNED` in `reef.ts` |
+| Moon, hemisphere sky and ground | `0xa8d8ff`, `0x69b4e6`, `0x12303c` | `reef.ts` |
+| Lamp light | `0xffc88a` | `diver.ts` |
+| Corals | `0xe8644e 0xe09a4c 0xc9568f 0x8f5f9c 0xcfae58 0x3fa8a0` | `reef.ts` |
+| Ripples: call, flash, danger, sting | `0xffcf86`, `0xf4fff0`, `0xff4a3a`, `0xb98cff` | `rings.ts`, `show()` in `index.ts` |
 | Diver: suit, trim, tanks, brass | `0x2c4a63 0xff7a3c 0xffc63c 0xd9a441` | `diver.ts` |
 
 Red is only ever the moray, lost health or a shell about to shut. It never stands alone: on the chart the moray is a cross, a pearl a diamond, a jelly an open square and a lantern a ring; a shell about to shut also shakes; its prey gets a ring and a `!`, and pens show a count as well as a colour.
@@ -88,16 +93,20 @@ The kit reports where its pieces are through `kit.hud.layout()`. `overlay.ts` re
 | `short` | Counters in the top row, buttons at the right | Chart under the pause button, radius up to 48, margin 10 |
 
 - `chartAt()` also limits the chart to a fifth of the free width and a third of its height, and never below 24.
-- Pen counts and the prey mark are drawn only where they fit inside `free` and off the chart.
-- The pointers, the row of five followers, the ring round a pearl and the surge arrows sit around the diver or the clam, so they stay near the middle of any view.
-- Rising words are drawn only where they fit inside `free` and off the chart.
+- Pen counts, the prey mark and the ring round a pearl are drawn only where they fit inside `free` and off the chart. A count's pill is as wide as its words.
+- Pointers and surge arrows sit around the diver and move inward until they are inside `free` (`reach()`). The row of five followers goes above the diver when there is no room below.
+- Rising words step up over a pen count or over each other, and are drawn only where they fit.
+- Behind a menu the camera frames the diver around the panel: above it on an upright phone, to its right elsewhere (`placeCamera`). A few seahorses keep the diver company on the title screen.
+- End screen values stay short (`36/36`), or they wrap in the two columns of a short view.
 - Action names stay short (Call, Flash, Kick, Plant). A longer one widens the kit's touch buttons over the meters on an upright phone.
 - The camera is 24 m from the diver and looks down at 1.0 rad (0.72 to 1.38 with look). On a narrow view it moves back by up to 1.45 times (`placeCamera` in `index.ts`).
 
 ## Elevation & Depth
 
-- Depth in the scene comes from fog (`FogExp2`, 0.0135), one shadow-casting moon whose shadow box follows the diver, shafts of light, and pools of light under each seahorse.
-- Bloom (strength 0.5, radius 0.75, threshold 0.95) runs at medium and high quality. `underwater()` caps every lit surface at `BRIGHTEST` (5) so one sharp highlight cannot white out the view.
+- Depth in the scene comes from fog (`FogExp2`, 0.0155), one shadow-casting moon whose 52 m shadow box follows the diver, shafts of light, specks that hang in the water and slide past as the camera moves (`snow.ts`), and pools of light under each seahorse.
+- Everything that stands on the floor has a dark patch painted under it, with pale paths worn to each pen (`ground.ts`). Swimmers have a soft one that follows them (`blobs.ts`). Low quality has no shadows, so there these do all the work.
+- Water takes the red out of what lies deep and leaves it in what stands tall (`underwater()`).
+- The lens (`post.ts`, medium and high quality): bloom (strength 0.62, radius 0.7, threshold 0.9), a slow waver, a little colour split at the corners, cool shadows and warm lights, and dark edges. The waver grows in a surge and stops with reduced motion. `underwater()` caps every lit surface at `BRIGHTEST` (5).
 - Kelp between the camera and the diver dissolves (`cutaway` in `water.ts`).
 - Kit panels carry a 1px border and a shadow. The overlay is flat.
 
@@ -111,17 +120,30 @@ The kit reports where its pieces are through `kit.hud.layout()`. `overlay.ts` re
 
 | Component | Source | Notes |
 | --- | --- | --- |
-| Underwater material | `underwater(material, look)`, `water.ts` | Use for every lit surface. `look`: `sway`, `cutaway`, `caustic`, `glow` |
-| Painted surfaces | `textures.ts` | Colour and relief pairs: sand, rock, kelp, coral, eel, plates |
-| Reef, pens | `reef.ts`, `pens.ts` | Instanced scenery; a pen lights one shell per seahorse and closes when full |
+| Underwater material | `underwater(material, look)`, `water.ts` | Use for every lit surface. `look`: `sway`, `cutaway`, `caustic`, `glow`, `swims` (tail and fin motion), `floor` |
+| Ripples | `buildRings()`, `rings.ts` | One per event in its own colour, bright at the front; also the call and a lantern's ring |
+| Scenery tiles | `scatter()`, `reef.ts` | Still scenery in 34 m tiles, so what is out of view is not drawn |
+| Painted surfaces | `textures.ts` | Colour and relief pairs: sand, rock, kelp, coral, brain coral, eel, plates |
+| Reef, pens | `reef.ts`, `pens.ts` | Instanced scenery; a pen lights one shell per seahorse, sends up a beam as each comes in, and closes when full. One light serves all three pens |
 | Clams, lanterns | `shells.ts`, `lamps.ts` | A shell opens about its hinge; a lantern's ring marks where its guard ends |
 | Creatures | `diver.ts`, `seahorses.ts`, `moray.ts`, `medusae.ts` | View only; they read state and change none |
 | Rules | `run.ts`, `tuning.ts`, `flock.ts`, `eel.ts`, `jellies.ts`, `clams.ts`, `lanterns.ts`, `surge.ts`, `map.ts` | No drawing, so they can be simulated |
 | Words | `Coach`, `coach.ts` | Lessons wait their turn and are given once a run; news goes straight up |
 | Overlay | `drawOverlay()`, `overlay.ts` | Chart, pen counts, followers, prey mark, pointers, surge arrows, rising words, screen edges |
-| Sound | `createSound()`, `audio.ts` | Bed, pad, pulse, call, dread and named effects, all to `kit.audio.out` |
+| Sound | `createSound()`, `audio.ts` | See Sound |
 
-Every action and every hit answers in the same step with light, particles, sound and a word: `show()` in `index.ts` holds them all. Reduced motion removes camera shake, the short slowing of time on a hit, the draw back on a kick, moving arrows, the hit flash, the blinking diver and pulsing marks, and cuts the lamp flash to 30 per cent. Low quality drops bloom and shadows and thins plants, fish and particles.
+### Sound
+
+All of it is made in `audio.ts` and goes through one limiter to `kit.audio.out`.
+
+- **Bed**: low water noise and slow chords, always on, on the title and end screens too.
+- **Music**: a harp in slack water, a bass and a pulse from the bloom, drums at the turn. The tempo rises with each act. A tune comes in once a few seahorses are home, grows as pens fill, and falls silent while the moray is close.
+- **Voices**: the diver's hummed call, chirps from followers, a glassy ring near a jelly, two beating low notes near a moray, a heartbeat as the tide runs out.
+- **Effects**: one for each event, panned and faded by where it happens (`place()`).
+
+### Events
+
+Every action and every hit answers in the same step with light, particles, sound and a word: `show()` in `index.ts` holds them all. Reduced motion removes camera shake, the short slowing of time on a hit, the draw back on a kick, moving arrows, the hit flash, the blinking diver and pulsing marks, and cuts the lamp flash to 30 per cent. Reduced motion also stills the lens. Low quality drops the lens and shadows and thins plants, fish and particles.
 
 ## Do's and Don'ts
 
@@ -135,64 +157,59 @@ To add a place: add its circle or site to `map.ts`, build it in `reef.ts` with `
 
 ## Validation
 
-The README is a protected file in this job, so results are recorded here. The README already covers install, preview and rebuild. These results are for stage 2.
+These are the results for stage 3. The README covers install, preview and rebuild; it and `index.html` are protected files in this job.
 
-The machine had no graphics card and was shared, so Chromium drew in software at 2 to 30 seconds a frame. Whole runs were therefore played in a test copy whose renderer draws nothing, with input, HUD, screens and rules as shipped. Pictures came from a second copy that draws one frame at low quality.
+**How it was measured.** The machine has no graphics card. Headless Chromium 161 drew in software at 3 to 12 seconds a frame. Whole runs were played in a test build of the same source that takes the kit's frames one at a time and draws only when a picture is wanted. Rules, input, HUD and screens are the shipped code. A scripted player drove it with key events, a simulated controller, or touch events on the kit's stick and buttons.
 
 ### Commands and results
 
 | Check | Result |
 | --- | --- |
-| `npm run build` | Source check clean (26 files), build succeeds |
+| `npm run build` | Source check clean (31 files), build succeeds, 854 kB of script |
 | `npx tsc --noEmit -p .` | Exit 0 |
-| Whole run in the page, real key events, Gentle | Won at 3:18, 36 of 36 penned, win screen and results shown, `progress` never fell, three meters and four counters always up |
-| The same on Strong, final source | Won at 4:41, 36 of 36 penned, `progress` never fell |
-| No input in the page, Wild | Lost at 1:40 with the end screen |
-| Play again, pause | A new run starts from zero; the pause screen opens |
-| Touch at 390x844: Call, Flash, Kick, Plant | Each did what it says: breath fell, the lamp emptied, the diver shot forward, a lantern was planted |
-| Kit pieces at 320x640, 390x844, 844x390, 1280x720 | None overlaps another or leaves the view |
-| Rules simulated, no input, 8 runs a tide | Lost every time, at 116, 108 and 100 s |
+| Whole run, keyboard, Strong | Won at 4:05, 36/36 penned, win screen and results shown |
+| Whole run, touch at 390x844, Strong | Won at 4:09 |
+| Whole run, controller, Strong and Wild | Won at 3:24 and 4:25 (before the last overlay and camera fixes) |
+| Mouse and keys | Left button calls, right button flashes, Shift kicks, E plants, L looks, P pauses and time stops, Restart and Play again start from zero |
+| No input, Gentle, Strong, Wild | Lost at 118.4, 110.5 and 102.4 s, end screen included |
+| Overlay against kit pieces, every half second or less of whole runs, several lanterns planted | No overlap at 1280x720 (1427 checks), 390x844 (509), 844x390 with reduced motion (556). No kit piece overlaps another or leaves the view |
+| Sound rendered offline for 44 s of staged play | Never silent. About -21 dB calm, -15 dB busy, peak 0.77, no clipped samples. All 29 effects sound |
+| Sound in a live page | Sound clock running, no silent window in 4 s |
+| The built `dist/`, title and play at 390x844 and 844x390 | Loads its own script and style only, no console error, no sideways scroll |
+| Cost of a frame at 1280x720, high quality | About 750,000 triangles with shadows, 240 draw calls, 2 ms of script |
 
-Simulated players (`steady` reacts in 0.35 s and sometimes drifts; `sharp` reacts in 0.15 s). They always know where everything is and rarely plant lanterns, so a person will play differently.
+Pictures were looked at for: the title (wide, upright), calling, penning, a full pen, a lantern, the flash, the moray rearing and hunting, jellies, a surge, the tide lost, the win, low quality, and the end screen at three sizes.
 
-| Tide | steady, 8 runs | sharp, 10 runs |
-| --- | --- | --- |
-| Gentle | 8 won, 248 s on average | 10 won, 201 s |
-| Strong | 2 won, 275 s | 10 won, 226 s |
-| Wild | 2 won, 268 s | 4 won, 253 s, before Wild was eased |
+The design probe (`taste.mjs`) timed out on the real export, because software drawing never pauses long enough for its screenshot. On a copy that draws one plain frame and is otherwise the same it passed 14 of 16. The two failures are in protected files:
 
-The shortest sharp run on Gentle took 145 s, under the three minutes aimed for; its average is above it. The steady player reached act 2 at about 55 s and act 3 at about 130 to 170 s.
-
-The design probe (`taste.mjs` at 320, 390 and 1440 wide) could not take its pictures of the real export here. On the copy that draws nothing, it passed 13 of 16 checks. The three failures:
-
-- `render`: a script error from the stand-in renderer, not from the game.
-- `share`: `index.html` has no description, favicon, `og:title` or `og:image`. That file is protected in this job.
-- `chrome`: the kit's panel has both a border and a shadow (`src/platform/shell.css`, protected).
+- `share`: `index.html` has no description, favicon, `og:title` or `og:image`, and its title is "Game".
+- `chrome`: the kit's panel has both a border and a shadow (`src/platform/shell.css`).
 
 ### Better Interface review
 
 | Domain | Coverage | Result |
 | --- | --- | --- |
-| Accessibility | Source, and touch in the page | Every chart mark has its own shape; reduced motion covers the new effects. Not checked: screen reader, 200% zoom |
-| Layout | Measured at four sizes, pictures at 390 upright and wide | Kit pieces and overlay stay apart |
-| Writing | Source, and every notice from the page runs | Lessons name the control for the device in use; the action is the verb Plant, the thing it sets down is a lantern |
-| Typography | Source | Overlay still uses one size |
-| Colors | Source and pictures | Text over the scene has a dark panel or outline; its contrast was not measured |
+| Accessibility | Source, keyboard and touch in the page, reduced motion in a whole run | Every chart mark has its own shape; focus ring seen on Play and Play again. Not checked: screen reader, 200% zoom |
+| Layout | Pixels and pictures at three sizes, probe at 320, 390 and 1440 | Clean after the fixes below |
+| Writing | Source and pictures | Briefing cut to three short sentences; the tagline no longer repeats it |
+| Typography | Source, probe | Overlay keeps one size; probe passes sizes and faces |
+| Colors | Pictures, probe contrast check on the title | Text over the scene has a dark panel or outline. Its contrast over the moving scene was not measured |
 | UI | Source and pictures | Overlay stays flat |
 
-Fixed during the review:
+Fixed in this stage:
 
-- High: the action name Lantern made the touch buttons wide enough to cover the meters on an upright phone. It is now Plant (`index.ts`).
-- High: the objective was rewritten every frame, which made the page lay itself out each time. It is now written when it changes (`index.ts`, `readouts`).
-- Medium: jellies gathered into walls that stopped a herd. They now keep about 8 m apart (`jellies.ts`, `SPREAD`).
-- Medium: jellies read as flat purple discs from above. The bell is now clear, with a bright rim and threads that fan out (`medusae.ts`).
-- Medium: clams were lost against the sand (`shells.ts`).
-- Medium: a lantern whited out the seahorses under it (`lamps.ts`). The dimmer light was not pictured again.
-- Low: the Breath meter was given a second label that the kit never shows. Running out now raises the words Out of breath (`index.ts`).
+- High: the chart stayed on screen behind the end panel in Chromium (`clearOverlay`, `overlay.ts`).
+- High: the scene was lit like a lawn by day, and the seahorses' glow was lost in it (`reef.ts`, `seahorses.ts`, `post.ts`).
+- Medium: seahorses bleached white in a group or a pen (`seahorses.ts`, `pens.ts`).
+- Medium: "10 of 12" ran over its dot, and rising words over the pill (`overlay.ts`).
+- Medium: a surge arrow could touch the notice on a sideways phone (`reach()`, `overlay.ts`).
+- Medium: results wrapped on the end screen of a sideways phone (`finish()`, `index.ts`).
+- Medium: at low quality scenery had nothing under it (`ground.ts`, `blobs.ts`).
+- Low: the diver was hidden behind the title panel on an upright phone (`placeCamera`, `index.ts`).
 
 ### Limitations
 
-- Frame rate on a real graphics card was not measured. At low quality a frame is about 355,000 triangles in 59 draw calls with everything on show, against 282,000 in 33 for stage 1.
-- Not pictured: medium and high quality, a surge, a moray carrying a seahorse, a filled pen, and the sideways phone with the new overlay.
-- Whole runs in the page were by keyboard, on Gentle and Strong. Wild was won only in simulation. In those page runs no lantern was planted; planting was checked by touch and in the lantern picture.
-- Not tested: physical phones, controllers with the new action, Safari, Firefox. Sound was not listened to.
+- **The frame rate on a real graphics card was not measured**, so 30 frames a second at 1280x720 is unproven here. The kit lowers the resolution if the rate stays low.
+- Nobody has listened to the sound. It was measured, not heard.
+- Not tested: physical phones, a physical controller, Safari, Firefox.
+- The scripted player always knows where everything is. On Gentle it finishes with the tide clock nearly full, so practised players may want Strong or Wild.

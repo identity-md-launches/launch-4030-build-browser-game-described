@@ -6,6 +6,7 @@
 // can get: one mirror-sharp highlight is enough for the glow to white out a
 // small view.
 import * as THREE from 'three';
+import { GROUND_SPAN } from './ground';
 
 export const water = {
   uTime: { value: 0 },
@@ -15,6 +16,8 @@ export const water = {
   uCaustic: { value: 1 },
   /** Turns red-violet and dims as the tide is about to turn. */
   uTurn: { value: 0 },
+  /** The picture painted over the sea floor: dark under what stands on it, pale along the paths. */
+  uShade: { value: new THREE.Texture() },
 };
 
 /** The most light any surface sends to the glow pass. */
@@ -29,6 +32,10 @@ export interface WaterLook {
   caustic?: number;
   /** Glows by the `aGlow` attribute times its own colour. */
   glow?: number;
+  /** How its body moves in the water: a seahorse curls its tail and hums its fin, a fish swings its tail. */
+  swims?: 'seahorse' | 'fish';
+  /** Takes the picture painted over the sea floor. */
+  floor?: boolean;
 }
 
 const FRAGMENT_HEAD = `
@@ -60,7 +67,9 @@ export function underwater<T extends THREE.MeshStandardMaterial>(material: T, lo
   const caustic = look.caustic ?? 0.8;
   const glow = look.glow ?? 0;
   const cut = look.cutaway === true;
-  material.customProgramCacheKey = () => `water ${sway} ${caustic} ${glow} ${cut}`;
+  const swims = look.swims ?? 'no';
+  const floor = look.floor === true;
+  material.customProgramCacheKey = () => `water ${sway} ${caustic} ${glow} ${cut} ${swims} ${floor}`;
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = water.uTime;
     shader.uniforms.uCurrent = water.uCurrent;
@@ -68,6 +77,18 @@ export function underwater<T extends THREE.MeshStandardMaterial>(material: T, lo
     shader.uniforms.uEye = water.uEye;
     shader.uniforms.uCaustic = water.uCaustic;
     shader.uniforms.uTurn = water.uTurn;
+    if (floor) shader.uniforms.uShade = water.uShade;
+    const swimming = swims === 'seahorse' ? `
+  {
+    float own = instanceMatrix[3].x * 1.7 + instanceMatrix[3].z * 1.3;
+    float low = clamp(0.35 - position.y, 0.0, 1.2);
+    transformed.x += sin(uTime * 4.2 + own * 0.2 + position.y * 5.0) * 0.12 * low;
+    transformed.z += sin(uTime * 2.3 + own * 0.2) * 0.1 * low * low;
+    transformed.x += step(1.15, aGlow) * sin(uTime * 38.0 + position.y * 16.0) * 0.045;
+  }
+` : swims === 'fish' ? `
+  transformed.x += sin(uTime * 11.0 + float(gl_InstanceID) * 1.7 + position.z * 7.0) * 0.16 * clamp(0.12 - position.z, 0.0, 0.6);
+` : '';
     const swaying = sway > 0 ? `
   #ifdef USE_INSTANCING
     vec2 root = instanceMatrix[3].xz;
@@ -91,7 +112,7 @@ export function underwater<T extends THREE.MeshStandardMaterial>(material: T, lo
 ` : '';
     shader.vertexShader = `uniform float uTime;\nuniform vec2 uCurrent;\nuniform vec3 uDiver;\nvarying vec3 vWater;\nvarying float vUp;\nvarying float vGlow;\n${glow > 0 ? 'attribute float aGlow;\n' : ''}${shader.vertexShader}`
       .replace('#include <begin_vertex>', `#include <begin_vertex>
-${swaying}
+${swimming}${swaying}
   vec4 inWater = vec4(transformed, 1.0);
   vec3 upward = objectNormal;
   #ifdef USE_INSTANCING
@@ -101,7 +122,9 @@ ${swaying}
   vWater = (modelMatrix * inWater).xyz;
   vUp = normalize(mat3(modelMatrix) * upward).y;
   vGlow = ${glow > 0 ? 'aGlow' : '0.0'};`);
-    shader.fragmentShader = `${FRAGMENT_HEAD}${shader.fragmentShader}`
+    shader.fragmentShader = `${floor ? 'uniform sampler2D uShade;\n' : ''}${FRAGMENT_HEAD}${shader.fragmentShader}`
+      .replace('#include <color_fragment>', `#include <color_fragment>
+${floor ? `  diffuseColor.rgb *= texture2D(uShade, vWater.xz / ${GROUND_SPAN.toFixed(1)} + 0.5).rgb;` : ''}`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
 ${cut ? `
   {
@@ -117,6 +140,8 @@ ${cut ? `
   float lit = causticAt(vWater.xz + vWater.y * 0.35) * uCaustic * ${caustic.toFixed(2)} * (0.25 + 0.75 * clamp(vUp, 0.0, 1.0));
   outgoingLight += diffuseColor.rgb * lit * mix(vec3(0.5, 1.25, 1.2), vec3(1.2, 0.5, 0.75), uTurn);
   outgoingLight += diffuseColor.rgb * vGlow * ${glow.toFixed(2)};
+  // Water takes the red out of what lies deep, and leaves it in what stands tall.
+  outgoingLight *= mix(vec3(0.74, 0.93, 1.02), vec3(1.04, 1.02, 0.98), clamp(vWater.y / 6.0, 0.0, 1.0));
   outgoingLight = min(outgoingLight, vec3(${BRIGHTEST.toFixed(1)}));
 #include <opaque_fragment>`);
   };
